@@ -7,13 +7,13 @@ flat RGB (picked via a plain color dialog, see
 ``widgets/thumbnail_colors_panel.py``), not gradient colormaps, so
 there's no LUT/colormap-registry lookup needed here.
 
-Delivery contract: ``callback(path)`` fires on the worker thread once
-``path`` has been decoded into the cache -- Qt consumers must marshal to
-the GUI thread themselves.
+Delivery contract: ``callback(path, error)`` fires on the worker thread
+after decoding. ``error`` is None on success, when the tile is in the
+cache. Qt consumers must marshal to the GUI thread themselves.
 """
 
 import threading
-from collections import OrderedDict
+from collections import OrderedDict, deque
 
 import numpy as np
 
@@ -139,7 +139,8 @@ class ThumbnailDecodeWorker:
         self._cache = cache
         self._callback = callback
         self._lock = threading.Condition()
-        self._queue = []
+        self._queue = deque()
+        self._active = None
         self._closed = False
         self._thread = threading.Thread(
             target=self._run, name="tileclass-thumbnail-decode", daemon=True
@@ -147,16 +148,17 @@ class ThumbnailDecodeWorker:
         self._thread.start()
 
     def set_priority(self, paths):
-        """Replace the pending queue with ``paths`` (highest priority
-        first), skipping ones already cached."""
+        """Replace the pending queue with the visible cache misses."""
         with self._lock:
-            self._queue = [p for p in paths if p not in self._cache]
+            self._queue = deque(
+                p for p in paths if p != self._active and p not in self._cache
+            )
             self._lock.notify()
 
     def close(self):
         with self._lock:
             self._closed = True
-            self._queue = []
+            self._queue.clear()
             self._lock.notify()
         self._thread.join(timeout=1.0)
 
@@ -167,14 +169,23 @@ class ThumbnailDecodeWorker:
                     self._lock.wait()
                 if self._closed:
                     return
-                path = self._queue.pop(0)
-            if path in self._cache:
-                continue
+                path = self._active = self._queue.popleft()
+            error = None
+            if path not in self._cache:
+                # A short read or transient I/O failure can succeed on the next
+                # attempt. Bound retries so a broken tile can't stall the grid.
+                for _ in range(2):
+                    try:
+                        self._cache.decode(path)
+                    except Exception as exc:
+                        error = str(exc) or type(exc).__name__
+                    else:
+                        error = None
+                        break
             try:
-                self._cache.decode(path)
-            except Exception:
-                continue
-            try:
-                self._callback(path)
+                self._callback(path, error)
             except Exception:
                 pass
+            finally:
+                with self._lock:
+                    self._active = None

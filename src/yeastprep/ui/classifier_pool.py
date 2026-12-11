@@ -30,7 +30,7 @@ from qtpy.QtWidgets import (
 )
 
 from tileclass.data.pooled_annotations import PooledAnnotations
-from tileclass.scan import scan_container
+from tileclass.scan import scan_container, unique_source_paths
 
 from yeastprep.core.classify import discover_fov_dirs
 
@@ -52,9 +52,9 @@ class ClassifierPool(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         roots, excluded = settings.get_classifier_pool(SCOPES)
-        self._roots: list[str] = roots
+        self._roots: list[str] = unique_source_paths(roots)
         self._excluded: dict[str, set[str]] = {
-            scope: set(fovs) for scope, fovs in excluded.items()
+            scope: set(unique_source_paths(fovs)) for scope, fovs in excluded.items()
         }
         self.cache = PoolDataCache()
         self._scopes: dict[str, PoolScope] = {}
@@ -76,13 +76,14 @@ class ClassifierPool(QObject):
         return list(self._roots)
 
     def add_project(self, root: str):
-        root = str(root)
-        if root not in self._roots:
-            self._roots.append(root)
+        roots = unique_source_paths([*self._roots, root])
+        if roots != self._roots:
+            self._roots = roots
             self._save()
             self.projects_changed.emit()
 
     def remove_project(self, root: str):
+        root = os.path.realpath(root)
         if root in self._roots:
             self._roots.remove(root)
             prefix = os.path.join(root, "")
@@ -94,6 +95,7 @@ class ClassifierPool(QObject):
 
     def set_fovs_included(self, scope: str, fov_paths, included: bool):
         excluded = self._excluded[scope]
+        fov_paths = unique_source_paths(fov_paths)
         before = set(excluded)
         if included:
             excluded.difference_update(fov_paths)
@@ -104,7 +106,7 @@ class ClassifierPool(QObject):
             self.selection_changed.emit(scope)
 
     def is_fov_included(self, scope: str, fov_path: str) -> bool:
-        return fov_path not in self._excluded[scope]
+        return os.path.realpath(fov_path) not in self._excluded[scope]
 
     def excluded(self, scope: str) -> frozenset:
         return frozenset(self._excluded[scope])
@@ -121,12 +123,11 @@ class PoolSnapshot:
         self._cache = cache
 
     def checked_fov_dirs(self) -> list[str]:
-        return [
-            str(fov)
-            for root in self.roots
-            for fov in discover_fov_dirs(root)
-            if str(fov) not in self.excluded
-        ]
+        paths = unique_source_paths(
+            fov for root in self.roots for fov in discover_fov_dirs(root)
+        )
+        excluded = {os.path.normcase(fov) for fov in self.excluded}
+        return [path for path in paths if os.path.normcase(path) not in excluded]
 
     def summary(self) -> PoolSummary:
         """Tile and tag counts over the checked FOVs, from the cache."""
@@ -146,11 +147,14 @@ class PoolSnapshot:
     def tile_paths(self) -> list[str]:
         return [p for fov in self.checked_fov_dirs() for p in scan_container(fov)]
 
-    def gather_confirmed_records(self) -> list[tuple[str, str]]:
+    def gather_confirmed_records(
+        self, pooled: PooledAnnotations | None = None
+    ) -> list[tuple[str, str]]:
         """(path, category) pairs restricted to human-set tags -- training
         on the model's own unreviewed predictions would just reinforce its
         current mistakes."""
-        pooled = self.pooled_annotations()
+        if pooled is None:
+            pooled = self.pooled_annotations()
         if pooled is None:
             return []
         return [

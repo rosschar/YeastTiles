@@ -453,12 +453,14 @@ class ClassifyTilesPage(QWidget):
         def compute():
             import torch
 
-            records = snapshot.gather_confirmed_records()
+            # Both lists must use the same annotation read. A tile tagged or
+            # cleared in another window during evaluation can otherwise occur twice.
+            pooled = snapshot.pooled_annotations()
+            records = snapshot.gather_confirmed_records(pooled) if pooled is not None else []
             paths = [p for p, _ in records]
             labels = [label for _, label in records]
             confirmed_labels = list(labels)
 
-            pooled = snapshot.pooled_annotations()
             if pooled is None or mode == "none":
                 unlabeled = []
             elif mode == "sample":

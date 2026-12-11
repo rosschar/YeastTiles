@@ -76,3 +76,34 @@ def test_legacy_exclusions_carry_over_to_every_scope(settings_path, project):
     reloaded = ClassifierPool()
     assert reloaded.scope("classify").is_fov_included(_fov(project, "a"))
     assert not reloaded.scope("training").is_fov_included(_fov(project, "a"))
+
+
+def test_duplicate_saved_roots_and_aliased_exclusions(settings_path, project):
+    root = str(project.resolve())
+    alias = f"{root}{os.sep}."
+    excluded = f"{alias}{os.sep}05_tiles{os.sep}a.tiles"
+    settings.set_classifier_pool([root, alias, root], {"classify": [excluded]})
+
+    pool = ClassifierPool()
+    pool.add_project(alias)
+
+    assert pool.roots() == [root]
+    assert pool.scope("classify").checked_fov_dirs() == [
+        _fov(project.resolve(), name) for name in "bc"
+    ]
+    assert not pool.scope("classify").is_fov_included(_fov(project, "a"))
+
+
+def test_symlink_to_project_does_not_duplicate_pool(settings_path, project):
+    alias = project.parent / "project_alias"
+    try:
+        alias.symlink_to(project, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("Directory symlinks are unavailable")
+
+    pool = ClassifierPool()
+    pool.add_project(str(alias))
+    pool.add_project(str(project))
+
+    assert pool.roots() == [str(project.resolve())]
+    assert len(pool.scope("classify").checked_fov_dirs()) == 3

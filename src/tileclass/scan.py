@@ -10,6 +10,15 @@ from .tile_container import TileContainer
 _DIGITS = re.compile(r"(\d+)")
 
 
+def unique_source_paths(paths):
+    """Resolve directory or container aliases, preserving the first-seen order."""
+    unique = {}
+    for path in paths:
+        resolved = os.path.realpath(path)
+        unique.setdefault(os.path.normcase(resolved), resolved)
+    return list(unique.values())
+
+
 def _natsort_key(path):
     """Split on digit runs so "tile2" sorts before "tile10"."""
     parts = _DIGITS.split(path)

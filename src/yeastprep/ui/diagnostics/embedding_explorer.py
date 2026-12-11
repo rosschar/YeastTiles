@@ -25,6 +25,7 @@ from qtpy.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -362,7 +363,6 @@ class EmbeddingExplorerWidget(QWidget):
 
         paths = [self._paths[i] for i in sorted(indices, key=key)]
         self.grid.set_items(paths)
-        self.grid.set_priority(paths)
         self._refresh_badges()
         self.grid.select_all()
         self.grid.setFocus()
@@ -422,7 +422,11 @@ class EmbeddingExplorerWidget(QWidget):
         self.preview.show_tile(rgb, caption, at)
 
     def _view_full_size(self, path):
-        rgb = self.grid.rgb_for(path)
+        try:
+            rgb = self.grid.rgb_for(path)
+        except Exception as exc:
+            QMessageBox.warning(self, "Tile preview", f"Could not load this tile.\n\n{exc}")
+            return
         dlg = QDialog(self)
         dlg.setWindowTitle(tile_display_name(path))
         layout = QVBoxLayout(dlg)

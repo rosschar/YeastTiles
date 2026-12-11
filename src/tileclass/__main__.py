@@ -4,7 +4,7 @@ import sys
 from qtpy.QtWidgets import QApplication, QMessageBox
 
 from .main_window import MainWindow
-from .scan import filter_by_fov, scan_container
+from .scan import filter_by_fov, scan_container, unique_source_paths
 from .theme import apply_dark_theme
 
 
@@ -39,7 +39,8 @@ def main():
     apply_dark_theme(app)
 
     try:
-        image_paths = [p for folder in args.input_folders for p in scan_container(folder)]
+        folders = unique_source_paths(args.input_folders)
+        image_paths = [p for folder in folders for p in scan_container(folder)]
     except (OSError, ValueError) as exc:
         QMessageBox.warning(None, "tileclass", f"Could not open a tile container: {exc}")
         sys.exit(1)
@@ -53,7 +54,7 @@ def main():
         )
         sys.exit(1)
 
-    window = MainWindow(args.input_folders, image_paths, tiles_per_page=args.tiles_per_page)
+    window = MainWindow(folders, image_paths, tiles_per_page=args.tiles_per_page)
     window.show()
     sys.exit(app.exec_())
 

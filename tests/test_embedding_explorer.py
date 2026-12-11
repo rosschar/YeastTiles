@@ -58,6 +58,13 @@ def test_lasso_fills_grid_with_unlabeled_first_all_selected(explorer_setup):
     assert explorer.grid.selected_paths == explorer.grid.paths
 
 
+def test_repeated_lasso_item_only_appears_once(explorer_setup):
+    explorer, paths, _ = explorer_setup
+    explorer._on_lasso([0, 1, 0, 1])
+    assert explorer.grid.paths == paths[:2]
+    assert explorer.grid.selected_paths == paths[:2]
+
+
 def test_number_key_tags_selection_saves_and_recolors(explorer_setup):
     explorer, paths, container = explorer_setup
     explorer._on_lasso([0, 1, 2])

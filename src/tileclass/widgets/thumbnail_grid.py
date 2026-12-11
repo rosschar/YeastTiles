@@ -34,17 +34,15 @@ def _hex_to_rgb01(hex_color):
 class ThumbnailGridWidget(QWidget):
     """One widget draws the whole grid as cached ``QPixmap``\\ s.
 
-    Owns a background ``DecodeCache``/``ThumbnailDecodeWorker`` keyed by
-    path. ``set_items`` takes the *entire* folder's path list --
-    pagination/paging elsewhere is expressed via ``set_priority`` (which
-    paths to decode first), not by handing the widget a smaller list, so
-    revisiting an earlier page is always a cache hit.
+    Decodes tiles as they come into view. Composited pixmaps stay around
+    while visible, and recently decoded planes can be reused after scrolling.
     """
 
     selectionChanged = Signal(list)  # list[str] of selected paths
     annotateRequested = Signal()  # act on current selection
     viewFullSizeRequested = Signal(str)  # path
     decoded = Signal(str)  # internal: worker thread -> GUI thread relay
+    decode_failed = Signal(str, str)
 
     LABEL_HEIGHT = 28
     SPACING = 6
@@ -58,6 +56,7 @@ class ThumbnailGridWidget(QWidget):
         self.customContextMenuRequested.connect(self._show_context_menu)
 
         self._paths = []
+        self._visible_paths = set()
         self._tile_size = 200
         self._show_info = True
         self._cols = 1
@@ -71,17 +70,23 @@ class ThumbnailGridWidget(QWidget):
         self._channel_state = None  # ChannelStateList, see set_channel_state
 
         self._pixmap_cache = {}  # path -> QPixmap
+        self._decode_errors = {}  # path -> error message
 
         self._cache = DecodeCache(max_bytes=cache_bytes)
         self._worker = ThumbnailDecodeWorker(self._cache, self._deliver_decoded)
         self.decoded.connect(self._on_decoded, Qt.QueuedConnection)
+        self.decode_failed.connect(self._on_decode_failed, Qt.QueuedConnection)
 
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
 
     def set_items(self, paths):
-        self._paths = list(paths)
+        self._worker.set_priority(())
+        self._paths = list(dict.fromkeys(paths))
+        self._visible_paths.clear()
+        self._pixmap_cache.clear()
+        self._decode_errors.clear()
         self._selected = []
         self._selected_set.clear()
         self._anchor = None
@@ -91,17 +96,13 @@ class ThumbnailGridWidget(QWidget):
     def set_order(self, paths):
         """Reorder the currently displayed paths (same set as before) --
         selection, decode cache, and worker priority are untouched."""
-        self._paths = list(paths)
+        self._paths = list(dict.fromkeys(paths))
         self._relayout()
         self.update()
 
     @property
     def paths(self):
         return list(self._paths)
-
-    def set_priority(self, paths_in_priority_order):
-        """Reprioritize background decoding, e.g. current page first."""
-        self._worker.set_priority(paths_in_priority_order)
 
     def set_tile_size(self, px):
         self._tile_size = px
@@ -188,7 +189,11 @@ class ThumbnailGridWidget(QWidget):
         isn't cached -- for a caller previewing a tile that isn't
         necessarily in the grid (e.g. hovering a point on an embedding
         plot). One small tile decodes in milliseconds."""
-        entry = self._cache.get(path) or self._cache.decode(path)
+        entry = self._cache.get(path)
+        if entry is None:
+            entry = self._cache.decode(path)
+        if path in self._visible_paths or path in self._decode_errors:
+            self.decoded.emit(path)
         plane, default_clims = entry
         return composite_to_rgb(plane, self._channel_params(default_clims))
 
@@ -241,21 +246,33 @@ class ThumbnailGridWidget(QWidget):
     # Painting
     # ------------------------------------------------------------------
 
+    def _indices_in_rect(self, rect):
+        row_stride = self._cell_size()[1] + self.SPACING
+        first_row = max(0, (rect.top() - self.SPACING) // row_stride)
+        last_row = max(0, (rect.bottom() - self.SPACING) // row_stride)
+        end = min(len(self._paths), (last_row + 1) * self._cols)
+        return range(first_row * self._cols, end)
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.fillRect(event.rect(), QColor("#1a1a1a"))
 
-        if self._paths:
-            cell_h = self._cell_size()[1]
-            row_stride = cell_h + self.SPACING
-            first_row = max(0, event.rect().top() // row_stride - 1)
-            last_row = event.rect().bottom() // row_stride + 1
-            first_index = int(first_row) * self._cols
-            last_index = min(len(self._paths), (int(last_row) + 1) * self._cols)
-            for index in range(max(0, first_index), last_index):
-                self._paint_cell(painter, index)
-
+        for index in self._indices_in_rect(event.rect()):
+            self._paint_cell(painter, index)
         painter.end()
+
+        # Paint events can cover just one dirty cell. Use the viewport's full
+        # visible region when deciding which outstanding reads to keep.
+        visible = self.visibleRegion().boundingRect()
+        if visible.isEmpty():
+            visible = event.rect()
+        paths = [self._paths[i] for i in self._indices_in_rect(visible)]
+        self._visible_paths = set(paths)
+        for path in self._pixmap_cache.keys() - self._visible_paths:
+            del self._pixmap_cache[path]
+        self._worker.set_priority(
+            p for p in paths if p not in self._pixmap_cache and p not in self._decode_errors
+        )
 
     def _paint_cell(self, painter, index):
         path = self._paths[index]
@@ -268,6 +285,14 @@ class ThumbnailGridWidget(QWidget):
             x = image_rect.x() + (image_rect.width() - pixmap.width()) // 2
             y = image_rect.y() + (image_rect.height() - pixmap.height()) // 2
             painter.drawPixmap(x, y, pixmap)
+        else:
+            painter.setPen(QColor("#aaaaaa"))
+            status = "Unavailable" if path in self._decode_errors else "Loading…"
+            painter.drawText(
+                image_rect.adjusted(3, 3, -3, -3),
+                Qt.AlignCenter | Qt.TextWordWrap,
+                status,
+            )
 
         selected = path in self._selected_set
         pen = QPen(QColor("#4da6ff") if selected else QColor("#333333"))
@@ -374,13 +399,23 @@ class ThumbnailGridWidget(QWidget):
     # Decode delivery (worker thread -> GUI thread)
     # ------------------------------------------------------------------
 
-    def _deliver_decoded(self, path):
+    def _deliver_decoded(self, path, error):
         """Fires on the worker thread -- relay via a queued signal."""
-        self.decoded.emit(path)
+        if error is None:
+            self.decoded.emit(path)
+        else:
+            self.decode_failed.emit(path, error)
 
     def _on_decoded(self, path):
-        self._pixmap_cache.pop(path, None)
-        self.update()
+        self._decode_errors.pop(path, None)
+        if path in self._visible_paths:
+            self.update()
+
+    def _on_decode_failed(self, path, error):
+        # A hover preview may have loaded the tile while the worker was trying.
+        if path in self._visible_paths and path not in self._cache:
+            self._decode_errors[path] = error
+            self.update()
 
     # ------------------------------------------------------------------
     # Mouse / selection
@@ -457,6 +492,17 @@ class ThumbnailGridWidget(QWidget):
             self._select(path, ctrl_or_cmd=False, shift=False)
 
         menu = QMenu(self)
+        if path in self._decode_errors:
+            retry_action = menu.addAction("Retry Tile")
+            retry_action.setToolTip(self._decode_errors[path])
+            menu.setToolTipsVisible(True)
+
+            def retry():
+                self._decode_errors.pop(path, None)
+                self.update(self._cell_rect(index))
+
+            retry_action.triggered.connect(retry)
+            menu.addSeparator()
         annotate_action = menu.addAction("Annotate...")
         annotate_action.triggered.connect(self.annotateRequested.emit)
         menu.addSeparator()

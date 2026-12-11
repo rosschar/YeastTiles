@@ -48,7 +48,7 @@ class MainWindow(QMainWindow):
         super().__init__(parent)
         self.setAttribute(Qt.WA_DeleteOnClose)
 
-        self.image_paths = image_paths
+        self.image_paths = list(dict.fromkeys(image_paths))
         self.tiles_per_page = tiles_per_page
         self.current_page = 0
         self.tile_size = 80
@@ -720,13 +720,6 @@ class MainWindow(QMainWindow):
         page_paths = visible[start:end]
 
         self.thumbnail_grid.set_items(page_paths)
-
-        # Decode the current page first, then the rest of the visible
-        # (filtered) set in the background so paging around later tends
-        # to already be warm. Filtered-out images are never decoded here.
-        page_set = set(page_paths)
-        priority = page_paths + [p for p in visible if p not in page_set]
-        self.thumbnail_grid.set_priority(priority)
 
         self._refresh_badges()
         self._update_channel_state()
