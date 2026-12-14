@@ -286,6 +286,7 @@ def _flatten_params_from_dict(data: dict, defaults: FlattenFieldParams) -> Flatt
         ),
         poly_degree=tuple(data.get("poly_degree", list(defaults.poly_degree))),
         offset_um=float(data.get("offset_um", defaults.offset_um)),
+        crop_border_percent=int(data.get("crop_border_percent", defaults.crop_border_percent)),
     )
 
 
@@ -420,6 +421,7 @@ def save_project_config(root, config: ProjectConfig):
             "inverted_variance_prominence": config.flatten_params.inverted_variance_prominence,
             "poly_degree": list(config.flatten_params.poly_degree),
             "offset_um": config.flatten_params.offset_um,
+            "crop_border_percent": config.flatten_params.crop_border_percent,
         },
         "denoise_params": {
             "channels": list(config.denoise_params.channels),

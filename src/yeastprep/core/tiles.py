@@ -195,6 +195,13 @@ def export_tiles(
             )
 
         brightfield, target = load_combined_channels(path)
+        if masks.shape != brightfield.shape:
+            return TileExportResult(
+                path=path,
+                success=False,
+                error=f"Saved segmentation has shape {masks.shape}, but the image is "
+                f"{brightfield.shape}. Rerun Segmentation on this image before exporting tiles.",
+            )
         out_dir = Path(out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
 

@@ -126,6 +126,18 @@ def test_export_tiles_without_saved_mask_fails_without_raising(tmp_path):
     assert "seg" in result.error.lower() or "segment" in result.error.lower()
 
 
+def test_export_tiles_rejects_mask_from_uncropped_image(tmp_path):
+    image_path = tmp_path / "cropped.tiff"
+    _write_synthetic_combined_tiff(image_path, Ny=100, Nx=100)
+    _write_synthetic_masks(image_path, _two_cell_mask())
+    out_dir = tmp_path / "tiles"
+
+    result = export_tiles(image_path, out_dir)
+    assert not result.success
+    assert "Rerun Segmentation" in result.error
+    assert not out_dir.exists()
+
+
 def test_export_tiles_missing_image_fails_without_raising(tmp_path):
     result = export_tiles(tmp_path / "does_not_exist.tiff", tmp_path / "tiles")
     assert not result.success

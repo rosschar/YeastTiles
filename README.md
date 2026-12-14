@@ -203,6 +203,21 @@ It flattens every matching raw stack into a 2-channel tiff in
 aborting the run. `--help` lists the options (tiling, focus prominence,
 channel numbers).
 
+To remove a blurry border, set **Border crop** in **Data Reduction → Field
+Flattening** or pass `--crop-border-percent 10` to `yeastprep-batch`.
+**Off** (0) keeps the full field. A nonzero value retains a centered square
+after trimming at least that percentage from each of the four edges. At
+10%, a square field keeps approximately the middle 80% of its width and
+height. Rectangular fields lose extra pixels along their longer axis.
+The processed preview and saved brightfield and target images all use the
+same crop, with their pixel spacing preserved.
+
+Use a separate project/output folder to compare crop sizes on the same
+fields. Data Reduction refuses to overwrite a reduced TIFF with a
+different-sized image. Rerun any downstream processing, segmentation,
+and tile export on the cropped outputs so the masks and tiles use the new
+coordinates.
+
 ## Using tileclass (tile viewer / annotation)
 
 ```bash
@@ -231,16 +246,32 @@ unconfirmed prediction so a newer model can redo them.
 
 Training the classifier (supervised fine-tuning, and VICReg backbone
 pretraining) happens on yeastprep's Classifier Training page, and running it
-over whole projects on its Classify Tiles page. There, "Run Inference on
-Pool" classifies every tile of the checked FOVs that has no human-set tag
-(earlier AI predictions are replaced), and the Results tab shows the
-outcome -- tiles per category, one row per FOV -- and saves it as CSV,
-either that table or one row per tile. The page's other tabs are
-Embeddings (the Explore Embeddings group: a UMAP of a backbone's tile
-embeddings) and Annotation Analytics (per-category counts, and the class
-distribution plotted against an experimental variable -- time, condition,
-... -- extracted from FOV names; saves the figure, or the per-FOV counts as
-CSV). VICReg pretraining learns from every pooled tile without labels;
+over whole projects on its Classify Tiles page. **Run Inference on Pool**
+scores every tile in the checked FOVs and saves the latest predictions in
+`05_tiles/<fov>.predictions.json`. Human-reviewed annotations are preserved.
+These include both manually assigned labels and AI labels accepted by a human.
+
+- In **Results**, **Save Counts by Source (CSV)** exports counts by project,
+  FOV, time, and category, with the total and percentage for each source.
+  The `human_reviewed` and `ai` rows contain all available labels from each
+  source. The `human_reviewed_paired` and `ai_paired` rows count the same
+  cells with labels from both sources. **Save Per-Tile Table (CSV)** includes
+  both categories and the AI confidence on each cell's row.
+- **Annotation Analytics** reads time in hours from the FOV name, for example
+  `wt_0hr_field01` or `wt_12hr_field01`. Each tile takes the time of its
+  source FOV. The plot pools fields at the same time and shows counts and
+  the share of each source in each category. **Compare the same reviewed
+  cells** limits the plot to the paired rows. In **Setup**, you can edit
+  missing times or exclude fields. The exported counts retain the FOV
+  and project identifiers.
+- For projects classified with earlier versions, rerun **Run Inference on
+  Pool** with the intended checkpoint. Before rerunning, the exports can
+  include the AI predictions still present in the annotations. Predictions
+  that were overwritten or accepted have to be recomputed for a comparison.
+  The CSV's `ai_prediction_run` identifies the saved run for each FOV.
+
+The **Embeddings** tab shows a UMAP of a backbone's tile embeddings.
+VICReg pretraining learns from every pooled tile without labels;
 every few epochs (the "kNN score every" setting) it scores the backbone with
 a kNN vote over the annotated tiles -- the same score as Explore Embeddings
 -- and saves the best-scoring epoch, or the last epoch when there are no

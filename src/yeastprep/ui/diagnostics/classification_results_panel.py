@@ -27,7 +27,9 @@ from qtpy.QtWidgets import (
 )
 from tileclass.data.annotations import TileAnnotations
 from tileclass.tile_container import get_container
+from yeastprep.core.predictions import cell_labels, load_predictions
 
+from ..classification_counts import timepoint_hours, write_count_csv
 from ..common.lazy_refresh import LazyRefresh
 
 
@@ -36,6 +38,7 @@ class ResultsTable:
     categories: list = field(default_factory=list)
     # Per FOV, in `header()`'s column order.
     rows: list = field(default_factory=list)
+    tallies: list = field(default_factory=list)
 
     def header(self) -> list:
         return ["project", "fov", "tiles", *self.categories, "unclassified", "human_set"]
@@ -50,7 +53,7 @@ def results_table(snapshot) -> ResultsTable:
     tagged tile, human-set and AI-predicted alike; `human_set` says how
     many of a FOV's tags a human set or accepted."""
     tallies = snapshot.fov_tallies()
-    table = ResultsTable()
+    table = ResultsTable(tallies=tallies)
     for _fov_dir, tally in tallies:
         # Vocabulary order first, then anything in use but no longer in it.
         for name in [*tally.vocabulary, *sorted(tally.counts)]:
@@ -75,26 +78,31 @@ def write_summary_csv(path, table: ResultsTable) -> None:
 
 
 def write_tile_csv(path, fov_dirs) -> int:
-    """One row per tile of `fov_dirs`, classified or not: which cell it is
-    (`cell` is its label in the segmentation mask), its category, and
-    whether a human set that (`source` "human") or it's an unreviewed
-    prediction ("ai", with its confidence). Returns the rows written."""
+    """One row per tile with its segmentation label and both classification sources."""
     n_rows = 0
     # utf-8-sig: Excel reads plain utf-8 as a legacy codepage.
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
         writer = csv.writer(f)
-        writer.writerow(["project", "fov", "cell", "category", "source", "confidence"])
+        writer.writerow([
+            "project", "fov", "cell", "category", "source", "confidence", "timepoint_hours",
+            "human_reviewed_category", "ai_category", "ai_confidence", "ai_prediction_run",
+        ])
         for fov_dir in fov_dirs:
             fov_path = Path(fov_dir)
             store = TileAnnotations(str(fov_dir))
-            for cell_id, entry in get_container(fov_dir).entries.items():
-                category = store.get(cell_id) or ""
-                confidence = store.confidence(cell_id)
+            container = get_container(fov_dir)
+            predictions = load_predictions(container)
+            hours = timepoint_hours(fov_path)
+            for cell_id, entry in container.entries.items():
+                category, confidence, prediction = cell_labels(store, cell_id, predictions)
+                ai_category, ai_confidence = prediction or (None, None)
                 source = "" if not category else "human" if confidence is None else "ai"
-                writer.writerow(
-                    [fov_path.parent.parent.name, fov_path.stem, entry["label"], category, source]
-                    + ["" if confidence is None else f"{confidence:.4f}"]
-                )
+                writer.writerow([
+                    fov_path.parent.parent.name, fov_path.stem, entry["label"], category, source,
+                    "" if confidence is None else f"{confidence:.4f}", hours,
+                    category if source == "human" else None, ai_category, ai_confidence,
+                    predictions.run_id if predictions else None,
+                ])
                 n_rows += 1
     return n_rows
 
@@ -111,7 +119,7 @@ class ClassificationResultsPanel(QWidget):
         hint = QLabel(
             "Tiles per category in each FOV checked in the pool. A tile's "
             "category is its human-set tag if it has one, otherwise the "
-            "classifier's prediction."
+            "classifier's prediction. Use Counts by Source to compare the labels separately."
         )
         hint.setWordWrap(True)
         v.addWidget(hint)
@@ -123,6 +131,18 @@ class ClassificationResultsPanel(QWidget):
         v.addWidget(self.table, 1)
 
         buttons = QHBoxLayout()
+        self.save_counts_btn = QPushButton("Save Counts by Source (CSV)...")
+        self.save_counts_btn.setToolTip(
+            "Counts by project, FOV, time, and category for AI and human-reviewed labels. "
+            "Includes counts for the same reviewed cells scored by both."
+        )
+        self.save_counts_btn.clicked.connect(
+            lambda: self._save(
+                "classification_counts_by_source.csv",
+                lambda path: write_count_csv(path, self._data.tallies),
+            )
+        )
+        buttons.addWidget(self.save_counts_btn)
         self.save_summary_btn = QPushButton("Save Table (CSV)...")
         self.save_summary_btn.setToolTip("This table: one row per FOV, tile counts per category.")
         self.save_summary_btn.clicked.connect(
@@ -133,13 +153,13 @@ class ClassificationResultsPanel(QWidget):
         buttons.addWidget(self.save_summary_btn)
         self.save_tiles_btn = QPushButton("Save Per-Tile Table (CSV)...")
         self.save_tiles_btn.setToolTip(
-            "One row per cell: FOV, cell number, category, whether a human "
-            "or the classifier set it, and the classifier's confidence."
+            "One row per cell, with its time, human-reviewed category, and "
+            "AI category and confidence where available."
         )
         self.save_tiles_btn.clicked.connect(
             lambda: self._save(
                 "classification_tiles.csv",
-                lambda path: write_tile_csv(path, self.pool.checked_fov_dirs()),
+                lambda path: write_tile_csv(path, [fov for fov, _ in self._data.tallies]),
             )
         )
         buttons.addWidget(self.save_tiles_btn)
@@ -168,6 +188,7 @@ class ClassificationResultsPanel(QWidget):
 
     def _show_table(self, data: ResultsTable):
         self._data = data
+        self.save_counts_btn.setEnabled(bool(data.rows))
         self.save_summary_btn.setEnabled(bool(data.rows))
         self.save_tiles_btn.setEnabled(bool(data.rows))
         self.table.setColumnCount(len(data.header()))

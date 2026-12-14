@@ -142,11 +142,8 @@ class ClassifyTilesPage(QWidget):
 
         self.infer_btn = QPushButton("Run Inference on Pool")
         self.infer_btn.setToolTip(
-            "Classify every tile of the checked FOVs that has no human-set "
-            "tag with the checkpoint above -- earlier AI predictions are "
-            "replaced, human-set and accepted tags never are. The per-FOV "
-            "counts appear in the Results tab. Human-confirmed tiles are "
-            "scored too, as an accuracy check, logged below."
+            "Score every tile in the checked FOVs and save the predictions for comparison. "
+            "This updates the labels of unreviewed tiles and preserves human-reviewed labels."
         )
         self.infer_btn.clicked.connect(self._run_inference)
         v.addWidget(self.infer_btn)
@@ -158,8 +155,8 @@ class ClassifyTilesPage(QWidget):
 
         self.clear_predictions_btn = QPushButton("Clear AI Predictions in Pool...")
         self.clear_predictions_btn.setToolTip(
-            "Remove every unconfirmed AI prediction across the checked FOVs, "
-            "keeping human-set and accepted annotations."
+            "Clear unconfirmed AI labels in the pool. Human-reviewed labels "
+            "and saved inference results for comparison are kept."
         )
         self.clear_predictions_btn.clicked.connect(self._clear_predictions)
         v.addWidget(self.clear_predictions_btn)
@@ -286,6 +283,7 @@ class ClassifyTilesPage(QWidget):
         self._embedding_task.failed.connect(self._on_embeddings_failed)
         self.pool.changed.connect(self.annotation_analytics.refresh_from_pool)
         self.embedding_explorer.annotationsChanged.connect(self.results_panel.refresh_from_pool)
+        self.embedding_explorer.annotationsChanged.connect(self.annotation_analytics.refresh_from_pool)
 
     def _on_right_tab_changed(self, index: int):
         # Annotation files can change on disk from outside this page
@@ -360,7 +358,7 @@ class ClassifyTilesPage(QWidget):
             self,
             "yeastprep",
             f"Remove {n_predictions} unconfirmed AI prediction(s) from the checked FOVs? "
-            "Human-set and accepted annotations are kept.",
+            "Human-reviewed annotations and saved inference results for comparison are kept.",
         )
         if answer != QMessageBox.Yes:
             return

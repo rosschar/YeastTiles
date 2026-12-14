@@ -6,6 +6,7 @@ ProjectTreePanel (see main_window.py) rather than owning its own folder
 panel + file list.
 """
 
+from dataclasses import replace
 from pathlib import Path
 
 from qtpy.QtCore import Qt, Signal
@@ -187,6 +188,11 @@ class DataReductionPage(QWidget):
             self.params_panel.set_channels(config.channels)
             self._channels_inferred_for_folder = True
             self.status_label.setText("Loaded parameters from this project.")
+        else:
+            # A crop changes the image coordinate system. Require an explicit
+            # setting for each project, even when other defaults carry over.
+            params = self.params_panel.params()
+            self.params_panel.set_params(replace(params, crop_border_percent=0))
 
     # ------------------------------------------------------------------
     # File selection -> raw viewer + flatten pipeline

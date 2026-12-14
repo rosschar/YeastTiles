@@ -13,7 +13,12 @@ from pathlib import Path
 
 from .channels import ChannelSelection
 from .fs_status import list_visible
-from .pipeline import DEFAULT_CHANNELS, FlattenFieldParams, process_and_save
+from .pipeline import (
+    DEFAULT_CHANNELS,
+    MAX_CROP_BORDER_PERCENT,
+    FlattenFieldParams,
+    process_and_save,
+)
 from .project import ProjectPaths
 
 
@@ -36,9 +41,19 @@ def main(argv=None):
     )
     parser.add_argument("--poly-degree", type=int, nargs=2, metavar=("DX", "DY"), default=(2, 2))
     parser.add_argument("--offset-um", type=float, default=FlattenFieldParams().offset_um)
+    parser.add_argument(
+        "--crop-border-percent",
+        type=int,
+        default=FlattenFieldParams().crop_border_percent,
+        metavar="PERCENT",
+        help="Keep a centered square after trimming at least this percentage from each edge "
+        f"of both channels (0 disables cropping; maximum {MAX_CROP_BORDER_PERCENT}).",
+    )
     parser.add_argument("--brightfield-channel", type=int, default=DEFAULT_CHANNELS.brightfield)
     parser.add_argument("--target-channel", type=int, default=DEFAULT_CHANNELS.projection)
     args = parser.parse_args(argv)
+    if not 0 <= args.crop_border_percent <= MAX_CROP_BORDER_PERCENT:
+        parser.error(f"--crop-border-percent must be between 0 and {MAX_CROP_BORDER_PERCENT}")
 
     params = FlattenFieldParams(
         num_tiles_y=args.num_tiles_y,
@@ -46,6 +61,7 @@ def main(argv=None):
         inverted_variance_prominence=args.prominence,
         poly_degree=tuple(args.poly_degree),
         offset_um=args.offset_um,
+        crop_border_percent=args.crop_border_percent,
     )
     channels = ChannelSelection(
         brightfield=args.brightfield_channel, projection=args.target_channel

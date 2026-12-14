@@ -1,9 +1,12 @@
 """Tests for yeastprep.core.classify's pure filesystem-convention helpers
 and its pooled-inference driver."""
 
+import os
+
 import numpy as np
+import pytest
 from tileclass.data.pooled_annotations import PooledAnnotations
-from tileclass.tile_container import write_container
+from tileclass.tile_container import get_container, write_container
 
 from yeastprep.core import classify
 from yeastprep.core.classify import (
@@ -15,6 +18,7 @@ from yeastprep.core.classify import (
     discover_fov_dirs,
     find_project_checkpoint,
 )
+from yeastprep.core.predictions import load_predictions
 
 
 def test_discover_fov_dirs_lists_only_visible_containers(tmp_path):
@@ -119,6 +123,35 @@ def test_classify_pool_replaces_predictions_but_never_human_tags(tmp_path):
     assert tagged[f"{fov}/fov_001_cell00001"] == ("single", 0.9)  # re-predicted
     assert tagged[f"{fov}/fov_001_cell00002"] == ("single", 0.9)  # newly tagged
     assert tagged[f"{fov}/fov_001_cell00003"] == ("single", 0.9)  # newly tagged
+    predictions = load_predictions(get_container(fov))
+    assert predictions.run_id
+    assert predictions.by_cell == {
+        f"fov_001_cell{i:05d}": ("single", 0.9) for i in range(4)
+    }
+
+
+def test_replaced_tiles_invalidate_saved_predictions(tmp_path):
+    fov = _make_fov(tmp_path, n_tiles=1)
+    classify_pool(PooledAnnotations([str(fov)]), _FakeClassifier())
+    original = get_container(fov)
+    # A re-export can keep the same cell ID while changing its crop.
+    write_container(fov, [("fov_001_cell00000", 0, np.ones((3, 4, 4), dtype=np.uint8))])
+    os.utime(fov, ns=(original.stamp[0], original.stamp[0] + 1_000_000_000))
+    assert load_predictions(get_container(fov)) is None
+
+
+def test_short_inference_batch_preserves_previous_run(tmp_path, monkeypatch):
+    fov = _make_fov(tmp_path)
+    pooled = PooledAnnotations([str(fov)])
+    classifier = _FakeClassifier()
+    classify_pool(pooled, classifier)
+    previous = load_predictions(get_container(fov))
+    monkeypatch.setattr(classifier, "predict", lambda _paths: [("junk", 0.5)])
+
+    with pytest.raises(ValueError, match="wrong number of predictions"):
+        classify_pool(pooled, classifier)
+
+    assert load_predictions(get_container(fov)) == previous
 
 
 def test_classify_pool_reports_progress_per_chunk(tmp_path, monkeypatch):

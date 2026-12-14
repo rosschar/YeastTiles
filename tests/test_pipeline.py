@@ -9,14 +9,17 @@ import time
 from pathlib import Path
 
 import numpy as np
+import pytest
 import tifffile
 from pyvistra.io import save_tiff
 
 from yeastprep.core.channels import ChannelSelection
+from yeastprep.core.cli import main as batch_main
 from yeastprep.core.combined_tiff import (
     BRIGHTFIELD_CHANNEL,
     TARGET_CHANNEL,
     load_brightfield_channel,
+    read_combined_tiff,
     read_z_count,
 )
 from yeastprep.core.pipeline import (
@@ -110,6 +113,72 @@ def test_process_and_save_round_trips(tmp_path):
     assert read_z_count(result.output_path) == 8
     assert np.array_equal(brightfield, combined[BRIGHTFIELD_CHANNEL])
     assert not np.array_equal(combined[BRIGHTFIELD_CHANNEL], combined[TARGET_CHANNEL])
+
+
+@pytest.mark.parametrize(
+    ("height", "width", "percent", "y_range", "x_range"),
+    [
+        (40, 40, 10, slice(4, 36), slice(4, 36)),
+        (43, 62, 10, slice(5, 38), slice(14, 47)),
+        (40, 60, 20, slice(8, 32), slice(18, 42)),
+    ],
+)
+def test_crop_keeps_same_center_on_both_channels(
+    tmp_path, height, width, percent, y_range, x_range
+):
+    path = tmp_path / "synthetic.tif"
+    _write_synthetic_stack(path, Ny=height, Nx=width, scale=(0.3, 0.1, 0.15))
+    base_params = FlattenFieldParams(num_tiles_y=4, num_tiles_x=4)
+    params = FlattenFieldParams(num_tiles_y=4, num_tiles_x=4, crop_border_percent=percent)
+
+    full = process_and_save(path, tmp_path / "full", base_params, CHANNELS)
+    cropped = process_and_save(path, tmp_path / "cropped", params, CHANNELS)
+    assert full.success, full.error
+    assert cropped.success, cropped.error
+    full_bf, full_target, full_scale = read_combined_tiff(full.output_path)
+    cropped_bf, cropped_target, cropped_scale = read_combined_tiff(cropped.output_path)
+
+    assert np.array_equal(cropped_bf, full_bf[y_range, x_range])
+    assert np.array_equal(cropped_target, full_target[y_range, x_range])
+    assert cropped_bf.shape[0] == cropped_bf.shape[1]
+    assert cropped_scale == full_scale
+    assert read_z_count(cropped.output_path) == 8
+
+    volume = load_volume(path, CHANNELS)
+    diagnostics = compute_focus_diagnostics(volume, params)
+    assert diagnostics.fine_focus_indices.shape == (height, width)
+    assert np.array_equal(compute_focal_slice(volume, diagnostics, params), cropped_bf)
+
+
+def test_size_changing_crop_preserves_existing_reduced_image(tmp_path):
+    path = tmp_path / "synthetic.tif"
+    _write_synthetic_stack(path, Ny=40, Nx=40)
+    outdir = tmp_path / "processed"
+    params = FlattenFieldParams(num_tiles_y=4, num_tiles_x=4)
+    full = process_and_save(path, outdir, params, CHANNELS)
+    assert full.success, full.error
+    original = full.output_path.read_bytes()
+
+    params.crop_border_percent = 10
+    result = process_and_save(path, outdir, params, CHANNELS)
+    assert not result.success
+    assert "separate project/output folder" in result.error
+    assert full.output_path.read_bytes() == original
+
+
+def test_batch_cli_applies_crop(tmp_path):
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+    _write_synthetic_stack(input_dir / "synthetic.tif", Ny=40, Nx=60)
+    output_dir = tmp_path / "output"
+
+    assert batch_main(
+        [
+            str(input_dir), str(output_dir), "--pattern", "*.tif",
+            "--num-tiles-y", "4", "--num-tiles-x", "4", "--crop-border-percent", "10",
+        ]
+    ) == 0
+    assert tifffile.imread(output_dir / "01_reduced" / "synthetic.tiff").shape == (2, 32, 32)
 
 
 def test_process_and_save_reports_failure_without_raising(tmp_path):

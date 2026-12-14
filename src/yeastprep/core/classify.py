@@ -17,11 +17,13 @@ import random
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+from uuid import uuid4
 
 from tileclass.scan import scan_container
-from tileclass.tile_container import training_provenance_contains
+from tileclass.tile_container import get_container, training_provenance_contains
 
 from .fs_status import list_visible
+from .predictions import Predictions, save_predictions
 from .project import STAGE_TILES
 
 CHECKPOINT_STAGE = "06_classifier"
@@ -140,8 +142,9 @@ def classify_pool(pooled, classifier, progress_callback=None) -> ClassifyPoolRes
     one checkpoint rather than a mix of whichever models ran before. A
     human-set tag is never overwritten.
 
-    The human-confirmed tiles are scored too, as an accuracy check. Most of
-    them are usually the checkpoint's own training tiles, which it has
+    Predictions for every tile are also saved independently for comparison
+    with reviewed labels. Most human-confirmed tiles are usually the
+    checkpoint's own training tiles, which it has
     memorized -- `n_human_unseen`/`accuracy_unseen` count only the ones it
     wasn't trained on (its validation split, plus anything annotated
     since), which is the number that says how far to trust the rest.
@@ -162,12 +165,17 @@ def classify_pool(pooled, classifier, progress_callback=None) -> ClassifyPoolRes
     category_counts = Counter()
     confidence_sum = 0.0
     done = 0
+    run_id = uuid4().hex
 
-    for _folder, paths in per_folder:
+    for folder, paths in per_folder:
+        container = get_container(folder)
         predictions = []
         for start in range(0, len(paths), INFERENCE_CHUNK):
             chunk = paths[start : start + INFERENCE_CHUNK]
-            predictions.extend(classifier.predict(chunk))
+            batch = classifier.predict(chunk)
+            if len(batch) != len(chunk):
+                raise ValueError(f"Classifier returned the wrong number of predictions for {folder}")
+            predictions.extend(batch)
             done += len(chunk)
             if progress_callback is not None:
                 progress_callback(done, total)
@@ -191,6 +199,11 @@ def classify_pool(pooled, classifier, progress_callback=None) -> ClassifyPoolRes
                 if trained_on and not training_provenance_contains(trained_on, path):
                     result.n_human_unseen += 1
                     result.n_agree_unseen += agrees
+        by_cell = {
+            Path(path).name: (category, float(confidence))
+            for path, (category, confidence) in zip(paths, predictions)
+        }
+        save_predictions(container, Predictions(run_id, by_cell))
         pooled.update_with_confidence(updates)
 
     result.category_counts = dict(category_counts)

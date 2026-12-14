@@ -1,5 +1,5 @@
 """Field-flattening parameter controls: tile grid, peak-finding
-prominence, polynomial degree, defocus offset, and channel selection.
+prominence, polynomial degree, defocus offset, border crop, and channel selection.
 
 Emits `params_changed`/`channels_changed` on every edit for the
 auto-recompute wiring in ui/worker.py, plus explicit
@@ -23,7 +23,7 @@ from qtpy.QtWidgets import (
 )
 
 from yeastprep.core.channels import ChannelSelection
-from yeastprep.core.pipeline import FlattenFieldParams
+from yeastprep.core.pipeline import MAX_CROP_BORDER_PERCENT, FlattenFieldParams
 
 
 class ParamsPanel(QWidget):
@@ -105,6 +105,18 @@ class ParamsPanel(QWidget):
         self.offset_um.valueChanged.connect(self._emit_params)
         form.addRow("Defocus offset (um)", self.offset_um)
 
+        self.crop_border_percent = QSpinBox()
+        self.crop_border_percent.setRange(0, MAX_CROP_BORDER_PERCENT)
+        self.crop_border_percent.setSuffix("%")
+        self.crop_border_percent.setSpecialValueText("Off")
+        self.crop_border_percent.setValue(defaults.crop_border_percent)
+        self.crop_border_percent.setToolTip(
+            "After flattening, keep a centered square by trimming at least this percentage "
+            "from each edge of both channels. Off keeps the full field."
+        )
+        self.crop_border_percent.valueChanged.connect(self._emit_params)
+        form.addRow("Border crop", self.crop_border_percent)
+
         self.auto_recompute = QCheckBox("Auto-recompute on change")
         self.auto_recompute.setChecked(False)
         form.addRow(self.auto_recompute)
@@ -159,6 +171,7 @@ class ParamsPanel(QWidget):
             inverted_variance_prominence=self.prominence.value(),
             poly_degree=(self.poly_degree_x.value(), self.poly_degree_y.value()),
             offset_um=self.offset_um.value(),
+            crop_border_percent=self.crop_border_percent.value(),
         )
 
     def set_params(self, params: FlattenFieldParams):
@@ -169,6 +182,7 @@ class ParamsPanel(QWidget):
         self.poly_degree_x.setValue(params.poly_degree[0])
         self.poly_degree_y.setValue(params.poly_degree[1])
         self.offset_um.setValue(params.offset_um)
+        self.crop_border_percent.setValue(params.crop_border_percent)
         self._emitting = False
 
     def channels(self) -> ChannelSelection:

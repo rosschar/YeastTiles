@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+import tifffile
 from pyvistra.io import load_image
 
 from .channels import ChannelSelection
@@ -23,6 +24,7 @@ from .focus import (
 )
 
 DEFAULT_CHANNELS = ChannelSelection(brightfield=0, projection=1)
+MAX_CROP_BORDER_PERCENT = 49
 
 
 @dataclass
@@ -32,6 +34,7 @@ class FlattenFieldParams:
     inverted_variance_prominence: float = 100
     poly_degree: tuple[int, int] = (2, 2)
     offset_um: float = 1.0
+    crop_border_percent: int = 0  # minimum per edge; 0 retains the full field
 
 
 @dataclass
@@ -92,17 +95,38 @@ def compute_focus_diagnostics(
     )
 
 
+def _field_crop_slices(shape: tuple[int, int], border_percent: int) -> tuple[slice, slice]:
+    """Keep the largest centered square after trimming at least the given border."""
+    if not 0 <= border_percent <= MAX_CROP_BORDER_PERCENT:
+        raise ValueError(f"Crop border must be between 0 and {MAX_CROP_BORDER_PERCENT}%.")
+    if border_percent == 0:
+        return slice(None), slice(None)
+
+    height, width = shape
+    # Round each minimum margin up so even an odd-sized field loses at least
+    # the requested percentage at every edge.
+    margin_y = (height * border_percent + 99) // 100
+    margin_x = (width * border_percent + 99) // 100
+    side = min(height - 2 * margin_y, width - 2 * margin_x)
+    if side < 2:
+        raise ValueError("Crop border leaves fewer than two pixels per side. Lower the percentage.")
+    top = (height - side) // 2
+    left = (width - side) // 2
+    return slice(top, top + side), slice(left, left + side)
+
+
 def compute_focal_slice(
     volume: LoadedVolume, diagnostics: FocusDiagnostics, params: FlattenFieldParams
 ) -> np.ndarray:
-    """Stage D: resample the flattened focal-plane image."""
+    """Stage D: resample the full flattened field, then apply the optional crop."""
     dz_um = volume.scale[0]
-    return resample_focal_slice(
+    full_slice = resample_focal_slice(
         volume.img3d,
         diagnostics.fine_focus_indices,
         dz_um=dz_um,
         offset_um=params.offset_um,
     )
+    return full_slice[_field_crop_slices(full_slice.shape, params.crop_border_percent)]
 
 
 def sum_project(volume: LoadedVolume) -> np.ndarray:
@@ -153,8 +177,18 @@ def process_and_save(
         diagnostics = compute_focus_diagnostics(volume, params)
         focal_slice = compute_focal_slice(volume, diagnostics, params)
         projected = sum_project(volume)
+        projected = projected[_field_crop_slices(projected.shape, params.crop_border_percent)]
 
         output_path = outdir / f"{path.stem}.tiff"
+        if output_path.exists():
+            with tifffile.TiffFile(output_path) as previous:
+                previous_shape = previous.series[0].shape[-2:]
+            if previous_shape != focal_slice.shape:
+                raise ValueError(
+                    f"Existing reduced image is {previous_shape}, but the new output is "
+                    f"{focal_slice.shape}. Use a separate project/output folder to change "
+                    "the field size without invalidating existing masks and annotations."
+                )
         write_combined_tiff(
             output_path,
             focal_slice,

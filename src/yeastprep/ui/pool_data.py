@@ -17,6 +17,7 @@ from threading import Lock
 
 from tileclass.data.annotations import TileAnnotations, normalized_category_key
 from tileclass.tile_container import get_container
+from yeastprep.core.predictions import cell_labels, load_predictions, prediction_path
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,10 @@ class FovTally:
     human_counts: dict  # ... of which a human set or confirmed
     untagged: int
     vocabulary: list
+    ai_counts: dict
+    paired_human_counts: dict
+    paired_ai_counts: dict
+    prediction_run: str
 
 
 @dataclass
@@ -65,7 +70,7 @@ class PoolDataCache:
         fov_dir = str(fov_dir)
         # Stamped before reading, so a write landing mid-read leaves a stamp
         # that no longer matches and is simply reloaded next time.
-        stamp = _stamp([fov_dir, *TileAnnotations.source_paths(fov_dir)])
+        stamp = _stamp([fov_dir, *TileAnnotations.source_paths(fov_dir), prediction_path(fov_dir)])
         with self._lock:
             entry = self._entries.get(fov_dir)
             if entry is None or entry.stamp != stamp:
@@ -83,18 +88,26 @@ class PoolDataCache:
     def _load(fov_dir, stamp) -> FovTally:
         store = TileAnnotations(fov_dir)
         counts, human_counts, untagged = {}, {}, 0
-        cell_ids = get_container(fov_dir).cell_ids()
-        for cell_id in cell_ids:
-            key = store.relpath(f"{fov_dir}/{cell_id}")
-            category = store.get(key)
+        ai_counts, paired_human_counts, paired_ai_counts = {}, {}, {}
+        container = get_container(fov_dir)
+        predictions = load_predictions(container)
+        for cell_id in container.entries:
+            category, confidence, prediction = cell_labels(store, cell_id, predictions)
+            if prediction is not None:
+                ai_category, _ai_confidence = prediction
+                ai_counts[ai_category] = ai_counts.get(ai_category, 0) + 1
             if not category:
                 untagged += 1
                 continue
             counts[category] = counts.get(category, 0) + 1
-            if store.confidence(key) is None:
+            if confidence is None:
                 human_counts[category] = human_counts.get(category, 0) + 1
+                if prediction is not None:
+                    paired_human_counts[category] = paired_human_counts.get(category, 0) + 1
+                    paired_ai_counts[ai_category] = paired_ai_counts.get(ai_category, 0) + 1
         return FovTally(
-            stamp, len(cell_ids), counts, human_counts, untagged, store.categories()
+            stamp, len(container), counts, human_counts, untagged, store.categories(),
+            ai_counts, paired_human_counts, paired_ai_counts, predictions.run_id if predictions else "",
         )
 
     def summarize(self, fov_dirs) -> PoolSummary:
