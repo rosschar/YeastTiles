@@ -54,11 +54,12 @@ def tile_display_name(path, with_fov=True) -> str:
     return f"{match['fov']} · {cell}" if with_fov else cell
 
 
-def write_container(path, cells, codec="zlib", level=6) -> None:
+def write_container(path, cells, codec="zlib", level=6, *, metadata=None) -> None:
     """Write `cells` (an iterable of `(cell_id, label, array)`, or
     `(cell_id, label, array, extra)` where `extra` is a dict of additional
     JSON-able per-cell index fields, e.g. yeastprep's `centroid`) to `path`
-    as one container file. Writes to a sibling `.tmp` file and
+    as one container file. `metadata` stores optional JSON-able fields shared
+    by the entire FOV. Writes to a sibling `.tmp` file and
     `Path.replace()`s over `path` so a crash mid-write never leaves a
     truncated container where a good one used to be."""
     path = Path(path)
@@ -85,7 +86,10 @@ def write_container(path, cells, codec="zlib", level=6) -> None:
         payloads.append(payload)
         offset += len(payload)
 
-    index_bytes = json.dumps({"cells": entries}).encode("utf-8")
+    index = {"cells": entries}
+    if metadata:
+        index["metadata"] = metadata
+    index_bytes = json.dumps(index).encode("utf-8")
     tmp_path = path.with_suffix(path.suffix + ".tmp")
     with open(tmp_path, "wb") as f:
         f.write(MAGIC)
@@ -119,6 +123,7 @@ class TileContainer:
             index = json.loads(f.read(index_len))
             self._data_start = f.tell()
         self.entries = {entry["cell_id"]: entry for entry in index["cells"]}
+        self.metadata = index.get("metadata", {})
 
     def __len__(self):
         return len(self.entries)

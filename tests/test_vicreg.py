@@ -23,6 +23,7 @@ from tileclass.training.vicreg import (
     TileViewPairDataset,
     VICRegAugmentation,
     VICRegParams,
+    load_backbone,
     pretrain_vicreg,
     warm_start_overlap,
 )
@@ -226,6 +227,33 @@ def test_param_groups_exclude_norm_and_bias_from_weight_decay():
 
 def _tiny_vicreg_params():
     return VICRegParams(epochs=1, batch_size=4, num_workers=0)
+
+
+def test_single_marker_vicreg_checkpoint_drives_embedding_inputs(tmp_path):
+    import torch
+
+    channels = ("green",)
+    path = tmp_path / "fov.tiles"
+    cells = []
+    for i in range(4):
+        tile = _synthetic_crop(i)
+        markers = np.roll(tile[:2], 1, axis=-1)
+        cells.append((f"cell{i}", i, np.concatenate((tile, markers))))
+    write_container(path, cells, metadata={"marker_channels": [1, 2]})
+    paths = [str(path / cell_id) for cell_id, _, _ in cells]
+    start_dir = tmp_path / "start"
+    start_dir.mkdir()
+    start_path = start_dir / "backbone.pth"
+    backbone = build_yeast_efficientnet(None, pretrained=False, input_channels=channels)
+    torch.save(backbone.state_dict(), start_path)
+    start_path.with_name("meta.json").write_text(json.dumps({"input_channels": list(channels)}))
+
+    params = VICRegParams(epochs=1, batch_size=4, num_workers=0, proj_dim=32, input_channels=channels)
+    result = pretrain_vicreg(paths, params, backbone_weights_path=start_path, output_dir=tmp_path / "trained")
+    loaded = load_backbone(result.weights_path, device=torch.device("cpu"))
+    assert loaded.input_channels == channels
+    embeddings = extract_embeddings(paths, loaded, torch.device("cpu"))
+    assert embeddings.shape == (4, 1280) and np.isfinite(embeddings).all()
 
 
 def test_pretrain_vicreg_runs_and_saves_backbone(tmp_path, monkeypatch):

@@ -12,6 +12,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
+from .channels import DEFAULT_INPUT_CHANNELS, validate_tile_channels
 from .dataset import MaskedMicroscopyDataset, stratified_split
 
 
@@ -20,7 +21,9 @@ def extract_embeddings(paths, backbone, device, batch_size=64):
     backbone -- one embedding row per path, in the same order as
     `paths`."""
     backbone.eval()
-    dataset = MaskedMicroscopyDataset(paths, transform=None)
+    input_channels = getattr(backbone, "input_channels", DEFAULT_INPUT_CHANNELS)
+    validate_tile_channels(paths, input_channels)
+    dataset = MaskedMicroscopyDataset(paths, transform=None, input_channels=input_channels)
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=False)
 
     embeddings = []

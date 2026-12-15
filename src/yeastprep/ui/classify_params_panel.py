@@ -4,8 +4,10 @@ tabs, wrapping `tileclass.training.supervised.TrainingParams` and
 
 from qtpy.QtCore import Signal
 from qtpy.QtWidgets import (
+    QCheckBox,
     QDoubleSpinBox,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QLabel,
     QSpinBox,
@@ -13,6 +15,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from tileclass.training.channels import CHANNEL_LABELS
 from tileclass.training.supervised import TrainingParams
 from tileclass.training.vicreg import VICRegParams
 
@@ -35,6 +38,24 @@ def _ispin(value, minimum, maximum) -> QSpinBox:
     return box
 
 
+class _TrainingInputs(QGroupBox):
+    def __init__(self, selected, on_changed):
+        super().__init__("Input channels")
+        layout = QGridLayout(self)
+        self.checkboxes = {}
+        for index, (channel, label) in enumerate(CHANNEL_LABELS.items()):
+            box = QCheckBox(label)
+            box.setChecked(channel in selected)
+            if channel in ("green", "magenta"):
+                box.setToolTip("Requires tiles exported with Add two raw marker projections.")
+            box.toggled.connect(on_changed)
+            layout.addWidget(box, index // 2, index % 2)
+            self.checkboxes[channel] = box
+
+    def selected(self):
+        return tuple(channel for channel, box in self.checkboxes.items() if box.isChecked())
+
+
 class SupervisedTrainParamsPanel(QWidget):
     params_changed = Signal(object)  # TrainingParams
 
@@ -49,6 +70,7 @@ class SupervisedTrainParamsPanel(QWidget):
         group = QGroupBox("Supervised Training")
         outer = QVBoxLayout(group)
         defaults = TrainingParams()
+        self.input_channels = _TrainingInputs(defaults.input_channels, self._emit_params)
 
         description = QLabel(
             "Two stages, run back to back: <b>Probe</b> freezes the backbone "
@@ -70,6 +92,7 @@ class SupervisedTrainParamsPanel(QWidget):
             "artificially accurate."
         )
         outer.addWidget(description)
+        outer.addWidget(self.input_channels)
 
         # Basic: the knobs worth tweaking on nearly every run. Everything
         # else (learning rates, weight decay, val split, seed) has a
@@ -162,6 +185,7 @@ class SupervisedTrainParamsPanel(QWidget):
             finetune_backbone_lr=self.finetune_backbone_lr_spin.value(),
             finetune_head_lr=self.finetune_head_lr_spin.value(),
             weight_decay=self.weight_decay_spin.value(),
+            input_channels=self.input_channels.selected(),
         )
 
     def _emit_params(self, _value=None):
@@ -182,6 +206,7 @@ class VicregTrainParamsPanel(QWidget):
         group = QGroupBox("VICReg Pretraining")
         outer = QVBoxLayout(group)
         defaults = VICRegParams()
+        self.input_channels = _TrainingInputs(defaults.input_channels, self._emit_params)
 
         description = QLabel(
             "Self-supervised backbone pretraining: learns an embedding space "
@@ -194,6 +219,7 @@ class VicregTrainParamsPanel(QWidget):
         )
         description.setWordWrap(True)
         outer.addWidget(description)
+        outer.addWidget(self.input_channels)
 
         # Basic: run length.
         # The VICReg loss coefficients, learning rate, and other tuning
@@ -292,6 +318,7 @@ class VicregTrainParamsPanel(QWidget):
             cov_coeff=self.cov_coeff_spin.value(),
             num_workers=self.num_workers_spin.value(),
             seed=self.seed_spin.value(),
+            input_channels=self.input_channels.selected(),
         )
 
     def _emit_params(self, _value=None):

@@ -231,6 +231,32 @@ annotates them. Each container keeps its own annotation sidecar
 (`<fov>.txt` next to it), so passing several containers pools tiles from
 several experiments into one session.
 
+In **View → Colors**, select **Outline** on the mask channel (channel 3 in
+standard YeastPrep tiles) to show its perimeter while leaving the inside of
+the cell clear. **Additive** and **Overlay** show a filled mask. Use the
+channel checkboxes to control which planes are in the composite and the
+swatches to set each plane's color.
+
+### Two markers and original Z slices
+
+In **Tile Generation**, turn on **Add two raw marker projections** and
+choose the green and magenta acquisition channels. Channel numbers start
+at 1. Export from your existing brightfield segmentation. The two
+sum projections are saved separately, cropped to the same cell window as
+the standard tile. In **View → Colors**, toggle either marker, brightfield,
+the original target, and the mask to make the composite you need. The
+existing checkpoint continues to use its original brightfield and target
+inputs.
+
+To inspect features that are hard to see in a projection, right-click a tile,
+choose **View Full Size**, then **Inspect Original Z Stack**. Use the Z slider and
+independent channel checkboxes and colors. The optional outline shows the
+2D Cellpose footprint at each slice. Keep the matching raw stack in the
+project root and the packed tiles in `05_tiles/`. The viewer uses the first
+time frame of the original acquisition, as the reduction pipeline does.
+Older tiles need a saved centroid
+and their matching `01_reduced` image so their crop can be aligned.
+
 Annotating: click / Shift-click / Ctrl-click (or Ctrl+A) to select tiles,
 then press a number key to apply that category -- the legend under the
 toolbar lists them (Annotate > Manage Categories... edits the list). The list
@@ -245,8 +271,17 @@ confident predictions come first; Clear AI Predictions drops every
 unconfirmed prediction so a newer model can redo them.
 
 Training the classifier (supervised fine-tuning, and VICReg backbone
-pretraining) happens on yeastprep's Classifier Training page, and running it
-over whole projects on its Classify Tiles page. **Run Inference on Pool**
+pretraining) happens on yeastprep's Classifier Training page. In **Input
+channels**, choose any combination of **Brightfield**, **Original target**,
+**Green marker**, and **Magenta marker**. To train on the green and magenta
+markers, first export the training and inference tiles with both marker
+projections. The checkpoint records the selected channels and uses them
+for inference or embedding extraction. When starting from a VICReg
+backbone, use the same channels as the backbone or select **ImageNet
+weights** to start a new model. Checkpoints saved before the channel
+selector use brightfield and the original target.
+
+On the Classify Tiles page, **Run Inference on Pool**
 scores every tile in the checked FOVs and saves the latest predictions in
 `05_tiles/<fov>.predictions.json`. Human-reviewed annotations are preserved.
 These include both manually assigned labels and AI labels accepted by a human.

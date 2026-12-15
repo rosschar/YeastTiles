@@ -1,5 +1,4 @@
-"""Yeast cell-crop classifier: brightfield + fluorescence + mask crops,
-EfficientNet-B0 with a stem modified for 2 input channels.
+"""Yeast cell-crop classifier using EfficientNet-B0 on selected masked channels.
 
 torch/torchvision are imported lazily (inside methods, not at module
 scope) so listing available classifiers never requires them -- only
@@ -11,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..training.channels import DEFAULT_INPUT_CHANNELS, input_channel_names
 from .base import TileClassifier
 from .device import select_device
 
@@ -40,6 +40,7 @@ class YeastEfficientNetClassifier(TileClassifier):
         )
         meta_path = Path(meta_path) if meta_path is not None else META_PATH
         meta = json.loads(meta_path.read_text())
+        self.input_channels = input_channel_names(meta.get("input_channels", DEFAULT_INPUT_CHANNELS))
         self.categories = meta["categories"]
         # Which tiles this checkpoint trained on (see `_save_weights` in
         # training/supervised.py) -- lets a caller scoring annotated tiles
@@ -58,7 +59,7 @@ class YeastEfficientNetClassifier(TileClassifier):
         device = select_device()
 
         model = build_yeast_efficientnet(
-            len(self.categories), pretrained=False
+            len(self.categories), pretrained=False, input_channels=self.input_channels
         )
         model.load_state_dict(
             torch.load(self._weights_path, map_location=device)
@@ -79,7 +80,7 @@ class YeastEfficientNetClassifier(TileClassifier):
         results = []
         for start in range(0, len(paths), BATCH_SIZE):
             batch_paths = paths[start : start + BATCH_SIZE]
-            batch = np.stack([load_masked_crop(p) for p in batch_paths])
+            batch = np.stack([load_masked_crop(p, self.input_channels) for p in batch_paths])
             x = torch.from_numpy(batch).to(self._device)
             with torch.no_grad():
                 probs = torch.softmax(self._model(x), dim=1)

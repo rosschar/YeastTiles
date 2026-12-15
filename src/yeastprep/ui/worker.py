@@ -555,13 +555,14 @@ class TileBatchWorker(BatchWorker):
     (core.tiles.append_tile_index) as it goes -- so a run that's cancelled
     partway still leaves a usable, consistent index."""
 
-    def __init__(self, paths: list[Path], out_dir: Path, params: TileParams):
+    def __init__(self, paths: list[Path], out_dir: Path, params: TileParams, *, marker_channels=None):
         super().__init__(paths)
         self._out_dir = out_dir
         self._params = params
+        self._marker_channels = marker_channels
 
     def _process(self, path) -> TileExportResult:
-        result = export_tiles(path, self._out_dir, self._params)
+        result = export_tiles(path, self._out_dir, self._params, marker_channels=self._marker_channels)
         if result.success and result.records is not None:
             append_tile_index(self._out_dir, result.records, fov_ids=[Path(path).stem])
         return result

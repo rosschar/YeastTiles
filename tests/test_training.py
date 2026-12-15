@@ -5,6 +5,7 @@ on CPU: 1 epoch per stage, ~20 crops across 2 categories.
 """
 
 import json
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -35,7 +36,7 @@ def _write_synthetic_crop(path, seed, size=64):
     )
 
 
-def _make_records(tmp_path, n_per_class=6):
+def _make_records(tmp_path, n_per_class=6, *, with_markers=False):
     """Packs every crop into one `fov.tiles` container (matching real
     usage -- see tile_container.py's module docstring) rather than one
     loose tif per crop, so records here exercise the same container-ref
@@ -47,10 +48,14 @@ def _make_records(tmp_path, n_per_class=6):
     for label in ("single", "junk"):
         for i in range(n_per_class):
             cell_id = f"fov_cell{seed:05d}"
-            cells.append((cell_id, seed, _synthetic_crop(seed)))
+            crop = _synthetic_crop(seed)
+            if with_markers:
+                crop = np.concatenate((crop, np.roll(crop[:2], 1, axis=-1)))
+            cells.append((cell_id, seed, crop))
             records.append((str(container_path / cell_id), label))
             seed += 1
-    write_container(container_path, cells)
+    metadata = {"marker_channels": [1, 2]} if with_markers else None
+    write_container(container_path, cells, metadata=metadata)
     return records
 
 
@@ -66,6 +71,33 @@ def _tiny_params():
 def test_resolve_target_categories_returns_sorted_record_labels():
     records = [("a.tif", "single"), ("b.tif", "junk"), ("c.tif", "single")]
     assert resolve_target_categories(records) == ["junk", "single"]
+
+
+def test_train_and_predict_with_selected_markers(tmp_path, monkeypatch):
+    import torch
+
+    from tileclass.classifiers.yeast_efficientnet import YeastEfficientNetClassifier
+    from tileclass.training.model import build_yeast_efficientnet
+
+    channels = ("green", "magenta")
+    records = _make_records(tmp_path, with_markers=True)
+    backbone_path = tmp_path / "backbone.pth"
+    params = replace(_tiny_params(), input_channels=channels)
+    torch.save(build_yeast_efficientnet(None, pretrained=False, input_channels=channels).state_dict(),
+               backbone_path)
+    output = tmp_path / "trained"
+    with pytest.raises(ValueError, match="starting backbone expects Brightfield, Original target"):
+        train_classifier(records, params=params, backbone_weights_path=backbone_path, output_dir=output)
+    assert not output.exists()
+    backbone_path.with_name("meta.json").write_text(json.dumps({"input_channels": list(channels)}))
+
+    result = train_classifier(records, params=params, backbone_weights_path=backbone_path, output_dir=output)
+    meta = json.loads(result.weights_path.with_name("meta.json").read_text())
+    assert meta["input_channels"] == list(channels)
+    monkeypatch.setattr("tileclass.classifiers.yeast_efficientnet.select_device", lambda: torch.device("cpu"))
+    classifier = YeastEfficientNetClassifier(result.weights_path, result.weights_path.with_name("meta.json"))
+    assert classifier.input_channels == channels
+    assert len(classifier.predict([records[0][0]])) == 1
 
 
 def test_train_classifier_runs_and_saves_weights(tmp_path, monkeypatch):

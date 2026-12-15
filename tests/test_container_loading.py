@@ -5,6 +5,7 @@ read through a packed .tiles container via its virtual
 """
 
 import numpy as np
+import pytest
 
 from tileclass.load_thumbnail import load_plane
 from tileclass.scan import scan_container
@@ -43,6 +44,25 @@ def test_load_masked_crop_reads_through_container(tmp_path):
     # Outside the mask: zeroed regardless of the underlying pixel value.
     assert result[0, 0, 0] == 0
     assert result[1, 0, 0] == 0
+
+
+def test_marker_selection_preserves_input_order_and_applies_original_mask(tmp_path):
+    container_path = tmp_path / "fov.tiles"
+    cell_id = "fov_cell00001"
+    tile = _write_masked_crop_container(container_path)
+    path = container_path / cell_id
+    original_input = load_masked_crop(path)
+    with pytest.raises(ValueError, match="missing Green marker"):
+        load_masked_crop(path, ("green",))
+
+    tile = np.concatenate((tile, np.full((2, 8, 8), [64, 128], dtype=np.uint8)
+                           if False else np.stack([np.full((8, 8), value, dtype=np.uint8)
+                                                   for value in (64, 128)])))
+    write_container(container_path, [(cell_id, 1, tile)], metadata={"marker_channels": [1, 2]})
+    np.testing.assert_array_equal(load_masked_crop(path), original_input)
+    result = load_masked_crop(path, ("magenta", "green"))
+    expected = (tile[[4, 3]].astype(np.float64) / 255).astype(np.float32) * (tile[2] == 255)
+    np.testing.assert_array_equal(result, expected)
 
 
 def test_scan_container_returns_natsorted_virtual_paths(tmp_path):

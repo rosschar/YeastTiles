@@ -9,6 +9,8 @@ import os
 import numpy as np
 import polars as pl
 from pyvistra.io import save_tiff
+from pyvistra.readers.imaris_writer import save_imaris
+from tileclass.source_stack import cell_source_stack
 from tileclass.tile_container import TileContainer, write_container
 
 from yeastprep.core.combined_tiff import combine_channels
@@ -18,6 +20,7 @@ from yeastprep.core.tiles import (
     append_tile_index,
     axis_slices,
     cell_geometry,
+    crop_to_uint8,
     export_tiles,
     fov_tile_status,
     tile_index_path,
@@ -47,6 +50,58 @@ def _two_cell_mask(Ny=128, Nx=128) -> np.ndarray:
     mask[20:40, 20:40] = 1  # centroid ~ (29.5, 29.5)
     mask[80:100, 90:110] = 2  # centroid ~ (89.5, 99.5)
     return mask
+
+
+def test_marker_export_preserves_model_planes_and_maps_back_to_raw_z(tmp_path):
+    reduced = tmp_path / "01_reduced"
+    reduced.mkdir()
+    image_path = reduced / "field.tiff"
+    _write_synthetic_combined_tiff(image_path, Ny=32, Nx=32)
+    mask = np.zeros((32, 32), dtype=np.int32)
+    mask[1:5, 2:6] = 1
+    _write_synthetic_masks(image_path, mask)
+
+    raw_path = tmp_path / "field.ims"
+    raw = np.random.default_rng(17).integers(0, 4000, size=(1, 3, 3, 43, 47), dtype=np.uint16)
+    save_imaris(str(raw_path), raw, {}, resolution_levels=False)
+    out = tmp_path / "05_tiles"
+    params = TileParams(size=16)
+    cell_id = "field_cell00001"
+    assert export_tiles(image_path, out, params).success
+    container_path = out / "field.tiles"
+    original = TileContainer(container_path).read(cell_id).copy()
+
+    exported = export_tiles(image_path, out, params, marker_channels=(1, 2))
+    assert exported.success, exported.error
+    container = TileContainer(container_path)
+    tile = container.read(cell_id)
+    assert tile.shape == (5, 16, 16)
+    np.testing.assert_array_equal(tile[:3], original)
+    assert container.metadata["marker_channels"] == [1, 2]
+
+    # Cropping 43x47 to 32x32 uses a (5, 7) origin, including odd-size rounding.
+    field = raw[0, :, :, 5:37, 7:39]
+    geometry = cell_geometry(mask, params.size)[0]
+    for index, raw_channel in enumerate((1, 2), start=3):
+        expected = crop_to_uint8(
+            field[:, raw_channel].sum(axis=0), geometry, params.size,
+            params.contrast_lo_pct, params.contrast_hi_pct,
+        )
+        np.testing.assert_array_equal(tile[index], expected)
+
+    source = cell_source_stack(container)
+    assert source.n_z == 3
+    row_dst, col_dst = geometry.dst
+    row_src, col_src = geometry.src
+    for z in range(source.n_z):
+        plane = source.cell_plane(z, geometry.centroid, params.size)
+        expected = np.zeros_like(plane)
+        expected[:, row_dst, col_dst] = field[z, :, row_src, col_src]
+        np.testing.assert_array_equal(plane, expected)
+
+    invalid = export_tiles(image_path, out, params, marker_channels=(1, 3))
+    assert not invalid.success and "from 1 to 3" in invalid.error
+    np.testing.assert_array_equal(TileContainer(container_path).read(cell_id), tile)
 
 
 def test_axis_slices_centers_window_when_fully_inside():

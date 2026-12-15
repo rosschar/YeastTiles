@@ -30,6 +30,13 @@ import torch.nn as nn
 from torch.utils.data import DataLoader, Dataset
 
 from ..classifiers.device import select_device
+from .channels import (
+    DEFAULT_INPUT_CHANNELS,
+    backbone_input_channels,
+    input_channel_names,
+    require_matching_backbone,
+    validate_tile_channels,
+)
 from .dataset import ClampTensor, RandomGaussianNoise, load_crop_with_mask
 from .embeddings import extract_embeddings, knn_accuracy
 from .model import build_yeast_efficientnet
@@ -103,7 +110,7 @@ class VICRegAugmentation:
 
     Takes a (3, H, W) [brightfield, fluorescence, mask] crop with the
     intensity channels *unmasked* (`dataset.load_crop_with_mask`) and
-    returns the (2, H, W) masked view the backbone sees -- the same format
+    returns a masked view of the selected channels in the format
     as `dataset.load_masked_crop` at inference.
 
     1. Spatial, applied jointly to image and mask: a mild random-resized
@@ -122,9 +129,10 @@ class VICRegAugmentation:
        the tile *is* (a double into a single), not just how it looks.
     """
 
-    def __init__(self, crop_size=64, crop_scale=(0.6, 1.0)):
+    def __init__(self, crop_size=64, crop_scale=(0.6, 1.0), *, input_channels=DEFAULT_INPUT_CHANNELS):
         import torchvision.transforms.v2 as T
 
+        self._brightfield_index = input_channels.index("brightfield") if "brightfield" in input_channels else None
         bilinear = T.InterpolationMode.BILINEAR
         self._spatial = T.Compose(
             [
@@ -158,14 +166,16 @@ class VICRegAugmentation:
 
     def __call__(self, x):
         x = self._spatial(x)
-        image = x[:2]
+        image = x[:-1]
         # Bilinear resampling leaves fractional mask edges; re-binarize.
-        mask = (x[2:3] > 0.5).to(image.dtype)
+        mask = (x[-1:] > 0.5).to(image.dtype)
         mask = self._mask_jitter(mask)
 
         image = self._photometric(image * mask) * mask
-        bf = self._erase_bf(image[:1])
-        image = torch.cat([bf, image[1:]], dim=0)
+        index = self._brightfield_index
+        if index is not None:
+            brightfield = self._erase_bf(image[index:index + 1])
+            image = torch.cat([image[:index], brightfield, image[index + 1:]], dim=0)
         return self._clamp(image)
 
 
@@ -181,21 +191,22 @@ def worker_init_fn(_worker_id):
 class TileViewPairDataset(Dataset):
     """VICReg positive pairs: two independent `transform` draws of the
     same tile. Unlabeled -- just tile paths. `transform` receives the
-    (3, H, W) unmasked-image-plus-mask crop from `load_crop_with_mask`
+    unmasked-image-plus-mask crop from `load_crop_with_mask`
     and is responsible for applying the mask (as `VICRegAugmentation`
     does)."""
 
-    def __init__(self, paths, transform):
+    def __init__(self, paths, transform, *, input_channels=DEFAULT_INPUT_CHANNELS):
         if not paths:
             raise ValueError("no tile paths given")
         self.paths = list(paths)
         self.transform = transform
+        self.input_channels = input_channels
 
     def __len__(self):
         return len(self.paths)
 
     def __getitem__(self, idx):
-        img = torch.from_numpy(load_crop_with_mask(self.paths[idx]))
+        img = torch.from_numpy(load_crop_with_mask(self.paths[idx], self.input_channels))
         return self.transform(img), self.transform(img)
 
 
@@ -296,6 +307,7 @@ class VICRegParams:
     # a kNN vote over the annotated tiles passed as `eval_records` -- see
     # `pretrain_vicreg`. 0 turns the monitor off.
     eval_every: int = 5
+    input_channels: tuple[str, ...] = DEFAULT_INPUT_CHANNELS
 
 
 @dataclass
@@ -334,7 +346,9 @@ def load_backbone(weights_path=VICREG_WEIGHTS_PATH, device=None):
     further training (caller should `.eval()` and wrap forward passes in
     `torch.no_grad()`)."""
     device = device or select_device()
-    backbone = build_yeast_efficientnet(num_classes=None, pretrained=False)
+    backbone = build_yeast_efficientnet(
+        num_classes=None, pretrained=False, input_channels=backbone_input_channels(weights_path)
+    )
     backbone.load_state_dict(torch.load(weights_path, map_location=device))
     return backbone.to(device)
 
@@ -387,6 +401,7 @@ def _save_backbone(
     trained_on_paths = list(trained_on_paths)
     meta = {
         "pairing": "self-supervised (two augmented views of the same tile)",
+        "input_channels": list(params.input_channels),
         "tile_count": len(trained_on_paths),
         "trained_on": group_training_provenance(trained_on_paths),
         "params": {
@@ -405,10 +420,8 @@ def _save_backbone(
         "selection": selection or {},
         "last_trained": datetime.now(timezone.utc).isoformat(),
         "description": (
-            "VICReg-pretrained EfficientNet-B0 backbone (brightfield + "
-            "fluorescence, mask applied, stem modified for 2 input "
-            "channels), positive pairs from two augmented views of the "
-            "same tile; no labels."
+            "VICReg-pretrained EfficientNet-B0 backbone on masked inputs, "
+            "using two augmented views of each tile."
         ),
     }
     meta_path.write_text(json.dumps(meta, indent=2))
@@ -547,8 +560,16 @@ def pretrain_vicreg(
         )
     eval_records = list(eval_records or [])
     monitor = params.eval_every > 0 and len({c for _, c in eval_records}) >= 2
+    input_channels = input_channel_names(params.input_channels)
+    validate_tile_channels(paths, input_channels)
+    if monitor:
+        validate_tile_channels((path for path, _ in eval_records), input_channels)
+    if backbone_weights_path is not None:
+        require_matching_backbone(backbone_weights_path, input_channels)
 
-    dataset = TileViewPairDataset(paths, transform=VICRegAugmentation())
+    dataset = TileViewPairDataset(
+        paths, transform=VICRegAugmentation(input_channels=input_channels), input_channels=input_channels
+    )
     random.seed(params.seed)
     torch.manual_seed(params.seed)
 
@@ -573,12 +594,16 @@ def pretrain_vicreg(
     )
 
     if backbone_weights_path is not None:
-        backbone = build_yeast_efficientnet(num_classes=None, pretrained=False)
+        backbone = build_yeast_efficientnet(
+            num_classes=None, pretrained=False, input_channels=input_channels
+        )
         backbone.load_state_dict(
             torch.load(backbone_weights_path, map_location="cpu")
         )
     else:
-        backbone = build_yeast_efficientnet(num_classes=None, pretrained=True)
+        backbone = build_yeast_efficientnet(
+            num_classes=None, pretrained=True, input_channels=input_channels
+        )
 
     vicreg = VICRegModel(backbone, feature_dim=1280, proj_dim=params.proj_dim).to(
         device

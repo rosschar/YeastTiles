@@ -7,8 +7,11 @@ override, which last only for the session. Pure data, no Qt.
 
 from dataclasses import dataclass, replace
 
+from ..source_stack import MARKER_COLORS
+
 ADDITIVE = "additive"
 OVERLAY = "overlay"
+OUTLINE = "outline"
 
 
 @dataclass(frozen=True)
@@ -36,8 +39,8 @@ DEFAULT_CHANNEL_COLORS = [
     ("#5e5c64", 1.0),  # 0: brightfield -- neutral gray
     ("#00eaff", 1.0),  # 1: target/fluorescence -- cyan
     ("#c01c28", 0.33),  # 2: mask -- translucent red
-    ("#ff00ea", 1.0),  # magenta
-    ("#ffee00", 1.0),  # yellow
+    (MARKER_COLORS[0], 1.0),  # 3: optional green projection
+    (MARKER_COLORS[1], 1.0),  # 4: optional magenta projection
     ("#ffffff", 1.0),  # white
 ]
 

@@ -1,5 +1,5 @@
-"""EfficientNet-B0 with a stem modified for 2-channel (brightfield +
-fluorescence) crops, stride=1 so 64x64 spatial resolution survives the
+"""EfficientNet-B0 with a stem sized for the selected intensity channels,
+stride=1 so 64x64 spatial resolution survives the
 first conv. Shared by training (`training/supervised.py`,
 `training/vicreg.py`) and inference (`classifiers/yeast_efficientnet.py`)
 so they can never architecturally drift apart -- a training run
@@ -12,10 +12,14 @@ with no classification head at all, since that head only exists once
 supervised training builds one on top of the pretrained backbone.
 """
 
+from .channels import DEFAULT_INPUT_CHANNELS, input_channel_names
 
-def build_yeast_efficientnet(num_classes: int | None, pretrained: bool = True):
+
+def build_yeast_efficientnet(
+    num_classes: int | None, pretrained: bool = True, *, input_channels=DEFAULT_INPUT_CHANNELS
+):
     """`pretrained=True` starts from ImageNet weights (only the stem's
-    first conv is hand-modified for 2 input channels; see below) --
+    first conv is adapted for the input channels; see below) --
     appropriate for a cold start with no existing checkpoint. Training
     that warm-starts from an existing checkpoint should build with
     `pretrained=False` and then call `.load_state_dict(...)` itself, since
@@ -28,12 +32,14 @@ def build_yeast_efficientnet(num_classes: int | None, pretrained: bool = True):
     import torch.nn as nn
     import torchvision.models as models
 
+    input_channels = input_channel_names(input_channels)
+    channel_count = len(input_channels)
     weights = models.EfficientNet_B0_Weights.IMAGENET1K_V1 if pretrained else None
     model = models.efficientnet_b0(weights=weights)
 
     old_conv = model.features[0][0]
     new_conv = nn.Conv2d(
-        in_channels=2,
+        in_channels=channel_count,
         out_channels=old_conv.out_channels,
         kernel_size=old_conv.kernel_size,
         stride=(1, 1),  # was (2, 2) -- keeps 64x64 spatial resolution intact
@@ -42,20 +48,18 @@ def build_yeast_efficientnet(num_classes: int | None, pretrained: bool = True):
     )
 
     if pretrained:
-        # The pretrained stem expects 3 RGB channels; ours has 2. Average
-        # the RGB filters into a single filter and duplicate it across
-        # both new channels, rescaling by 3/2 so the expected activation
-        # magnitude (mean_weight * num_input_channels) matches the
-        # original stem.
+        # Average the RGB filters and rescale the repeated filter so its
+        # expected activation magnitude matches the original stem.
         import torch
 
         with torch.no_grad():
             mean_weight = old_conv.weight.mean(dim=1, keepdim=True)
-            new_conv.weight.copy_(mean_weight.repeat(1, 2, 1, 1) * (3 / 2))
+            new_conv.weight.copy_(mean_weight.repeat(1, channel_count, 1, 1) * (3 / channel_count))
             if old_conv.bias is not None:
                 new_conv.bias.copy_(old_conv.bias)
 
     model.features[0][0] = new_conv
+    model.input_channels = input_channels
     if num_classes is None:
         model.classifier = nn.Identity()
     else:

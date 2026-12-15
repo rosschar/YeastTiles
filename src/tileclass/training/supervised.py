@@ -29,6 +29,12 @@ from pathlib import Path
 
 from ..classifiers.device import select_device
 from ..classifiers.yeast_efficientnet import WEIGHTS_DIR, WEIGHTS_PATH
+from .channels import (
+    DEFAULT_INPUT_CHANNELS,
+    input_channel_names,
+    require_matching_backbone,
+    validate_tile_channels,
+)
 from .dataset import (
     ClassificationTransform,
     MaskedMicroscopyDataset,
@@ -54,6 +60,7 @@ class TrainingParams:
     finetune_backbone_lr: float = 1e-5
     finetune_head_lr: float = 1e-4
     weight_decay: float = 1e-4
+    input_channels: tuple[str, ...] = DEFAULT_INPUT_CHANNELS
 
 
 @dataclass
@@ -176,7 +183,7 @@ def _run_stage(
     return val_acc, per_class_acc
 
 
-def _init_model(num_classes, device, backbone_weights_path=None):
+def _init_model(num_classes, device, backbone_weights_path=None, *, input_channels=DEFAULT_INPUT_CHANNELS):
     """Every run starts from a freshly initialized classifier head (see
     module docstring) -- never warm-started from whatever's currently
     deployed. Two starting points for the backbone itself:
@@ -191,7 +198,8 @@ def _init_model(num_classes, device, backbone_weights_path=None):
     import torch
 
     if backbone_weights_path is not None and Path(backbone_weights_path).exists():
-        model = build_yeast_efficientnet(num_classes, pretrained=False)
+        require_matching_backbone(backbone_weights_path, input_channels)
+        model = build_yeast_efficientnet(num_classes, pretrained=False, input_channels=input_channels)
         backbone_state = torch.load(backbone_weights_path, map_location=device)
         missing, unexpected = model.load_state_dict(backbone_state, strict=False)
         expected_missing = {"classifier.1.weight", "classifier.1.bias"}
@@ -203,7 +211,7 @@ def _init_model(num_classes, device, backbone_weights_path=None):
             )
         return model.to(device)
 
-    return build_yeast_efficientnet(num_classes, pretrained=True).to(device)
+    return build_yeast_efficientnet(num_classes, pretrained=True, input_channels=input_channels).to(device)
 
 
 def _save_weights(
@@ -253,6 +261,7 @@ def _save_weights(
 
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
     meta["categories"] = categories
+    meta["input_channels"] = list(model.input_channels)
     if category_counts is not None:
         meta["category_counts"] = {c: category_counts.get(c, 0) for c in categories}
     meta["trained_on"] = group_training_provenance(trained_on_paths)
@@ -260,11 +269,7 @@ def _save_weights(
     if validation is not None:
         meta["validation"] = validation
     meta["last_trained"] = datetime.now(timezone.utc).isoformat()
-    meta.setdefault(
-        "description",
-        "Yeast cell-crop classifier (brightfield + fluorescence + mask, "
-        "EfficientNet-B0 stem modified for 2 input channels).",
-    )
+    meta["description"] = "Yeast cell-crop classifier with a masked EfficientNet-B0 input."
     meta_path.write_text(json.dumps(meta, indent=2))
     return weights_dir
 
@@ -321,6 +326,7 @@ def train_classifier(
 
     paths = [p for p, _ in records]
     labels = [label_to_idx[label] for _, label in records]
+    input_channels = input_channel_names(params.input_channels)
 
     train_idx, val_idx = stratified_split(labels, val_frac=params.val_frac, seed=params.seed)
     if not train_idx or not val_idx:
@@ -328,6 +334,7 @@ def train_classifier(
             "Not enough annotated tiles to form a train/validation split -- "
             "annotate more tiles (ideally at least a couple per category) first."
         )
+    validate_tile_channels(paths, input_channels)
 
     train_paths = [paths[i] for i in train_idx]
     train_labels = [labels[i] for i in train_idx]
@@ -335,10 +342,12 @@ def train_classifier(
     val_labels = [labels[i] for i in val_idx]
 
     train_dataset = MaskedMicroscopyDataset(
-        train_paths, labels=train_labels, transform=ClassificationTransform(train=True)
+        train_paths, labels=train_labels, transform=ClassificationTransform(train=True),
+        input_channels=input_channels,
     )
     val_dataset = MaskedMicroscopyDataset(
-        val_paths, labels=val_labels, transform=ClassificationTransform(train=False)
+        val_paths, labels=val_labels, transform=ClassificationTransform(train=False),
+        input_channels=input_channels,
     )
 
     device = select_device()
@@ -362,7 +371,9 @@ def train_classifier(
     )
 
     num_classes = len(categories)
-    model = _init_model(num_classes, device, backbone_weights_path=backbone_weights_path)
+    model = _init_model(
+        num_classes, device, backbone_weights_path=backbone_weights_path, input_channels=input_channels,
+    )
 
     weights = class_weights(train_labels, num_classes).to(device)
     criterion = nn.CrossEntropyLoss(weight=weights)

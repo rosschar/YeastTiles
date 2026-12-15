@@ -18,7 +18,7 @@ from collections import OrderedDict, deque
 import numpy as np
 
 from ..contrast import compute_percentile_clim
-from .channel_state import OVERLAY
+from .channel_state import OUTLINE, OVERLAY
 from ..load_thumbnail import load_plane
 
 
@@ -35,6 +35,7 @@ def composite_to_rgb(plane, channel_params):
       color*alpha`` -- data-driven alpha compositing, so a segmentation
       mask channel tints over whatever's already composited instead of
       just brightening it. Useful for eyeballing masks.
+    - ``outline``: overlay a one-pixel boundary of the positive mask.
 
     Canvas is clipped to ``[0, 1]`` after every channel so overlay math
     never reads an out-of-range "background".
@@ -52,15 +53,24 @@ def composite_to_rgb(plane, channel_params):
         clim, color_rgb, visible, blend_mode, opacity = channel_params[c]
         if not visible:
             continue
-        vmin, vmax = clim
-        span = vmax - vmin
-        if span <= 0:
-            span = 1.0
-        data = plane[c].astype(np.float32, copy=False)
-        t = np.clip((data - vmin) / span, 0.0, 1.0)
+        if blend_mode == OUTLINE:
+            mask = plane[c] > 0
+            padded = np.pad(mask, 1)
+            interior = (
+                padded[:-2, 1:-1] & padded[2:, 1:-1]
+                & padded[1:-1, :-2] & padded[1:-1, 2:]
+            )
+            t = (mask & ~interior).astype(np.float32)
+        else:
+            vmin, vmax = clim
+            span = vmax - vmin
+            if span <= 0:
+                span = 1.0
+            data = plane[c].astype(np.float32, copy=False)
+            t = np.clip((data - vmin) / span, 0.0, 1.0)
         color = np.asarray(color_rgb, dtype=np.float32)
         weighted = (t * opacity)[..., np.newaxis]
-        if blend_mode == OVERLAY:
+        if blend_mode in (OVERLAY, OUTLINE):
             rgb = rgb * (1.0 - weighted) + color * weighted
         else:
             rgb = rgb + color * weighted

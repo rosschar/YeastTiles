@@ -24,11 +24,11 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from ..data.channel_state import ADDITIVE, OVERLAY
+from ..data.channel_state import ADDITIVE, OUTLINE, OVERLAY
 
 
 class _ColorRow(QWidget):
-    """One row: visibility, swatch, Additive/Overlay radios, min/max,
+    """One row: visibility, swatch, blend mode controls, min/max,
     opacity slider."""
 
     colorChanged = Signal(int, str)  # channel_idx, hex
@@ -37,7 +37,7 @@ class _ColorRow(QWidget):
     visibleChanged = Signal(int, bool)  # channel_idx, visible
     climChanged = Signal(int, float, float)  # channel_idx, vmin, vmax
 
-    def __init__(self, channel_idx, state, clim, parent=None):
+    def __init__(self, channel_idx, state, clim, parent=None, *, name=None):
         super().__init__(parent)
         self.channel_idx = channel_idx
         self._color_hex = state.color_hex
@@ -56,21 +56,24 @@ class _ColorRow(QWidget):
         )
         top.addWidget(self.visible_check)
 
-        top.addWidget(QLabel(f"Ch {channel_idx + 1}"))
+        top.addWidget(QLabel(name or f"Ch {channel_idx + 1}"))
 
         self.swatch = QPushButton()
         self.swatch.setFixedSize(24, 24)
         self.swatch.clicked.connect(self._pick_color)
         top.addWidget(self.swatch)
 
-        self.additive_radio = QRadioButton("Additive")
-        self.overlay_radio = QRadioButton("Overlay")
         group = QButtonGroup(self)
-        group.addButton(self.additive_radio)
-        group.addButton(self.overlay_radio)
-        self.additive_radio.toggled.connect(self._on_mode_toggled)
-        top.addWidget(self.additive_radio)
-        top.addWidget(self.overlay_radio)
+        self._blend_radios = {}
+        for mode, label in ((ADDITIVE, "Additive"), (OVERLAY, "Overlay"), (OUTLINE, "Outline")):
+            radio = QRadioButton(label)
+            self._blend_radios[mode] = radio
+            group.addButton(radio)
+            radio.clicked.connect(
+                lambda _checked, mode=mode: self.blendModeChanged.emit(self.channel_idx, mode)
+            )
+            top.addWidget(radio)
+        self._blend_radios[OUTLINE].setToolTip("Show only the border of a segmentation mask.")
         top.addStretch()
         outer.addLayout(top)
 
@@ -123,14 +126,7 @@ class _ColorRow(QWidget):
         self.swatch.setStyleSheet(
             f"background-color: {state.color_hex}; border: 1px solid #555;"
         )
-        radio = (
-            self.overlay_radio
-            if state.blend_mode == OVERLAY
-            else self.additive_radio
-        )
-        radio.blockSignals(True)
-        radio.setChecked(True)
-        radio.blockSignals(False)
+        self._blend_radios.get(state.blend_mode, self._blend_radios[ADDITIVE]).setChecked(True)
         pct = round(state.opacity * 100)
         self.opacity_slider.blockSignals(True)
         self.opacity_slider.setValue(pct)
@@ -160,10 +156,6 @@ class _ColorRow(QWidget):
             )
             self.colorChanged.emit(self.channel_idx, hex_color)
 
-    def _on_mode_toggled(self, additive_checked):
-        mode = ADDITIVE if additive_checked else OVERLAY
-        self.blendModeChanged.emit(self.channel_idx, mode)
-
     def _on_opacity_changed(self, value):
         self.opacity_label.setText(f"{value}%")
         self.opacityChanged.emit(self.channel_idx, value / 100.0)
@@ -191,12 +183,9 @@ class ThumbnailColorsPanel(QWidget):
         layout.setContentsMargins(6, 6, 6, 6)
 
         note = QLabel(
-            "<i>Additive brightens on top of other channels (default). "
-            "Overlay tints translucently over the composite -- handy for "
-            "checking a segmentation mask against the image beneath it. "
-            "Min/Max is a plain range (no percentile clipping), so label "
-            "or binary masks with very little dynamic range still show "
-            "up correctly.</i>"
+            "Check a channel to show it in the composite and click its swatch to change color. "
+            "For the segmentation mask, Outline shows its border. "
+            "Additive and Overlay display the filled mask."
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: #888; font-size: 10px;")
@@ -236,7 +225,10 @@ class ThumbnailColorsPanel(QWidget):
                     widget.deleteLater()
             self.rows = []
             for c in range(len(self.states)):
-                row = _ColorRow(c, self.states[c], self._displayed_clim(c))
+                row = _ColorRow(
+                    c, self.states[c], self._displayed_clim(c),
+                    name=getattr(self.viewer, "channel_labels", {}).get(c),
+                )
                 row.colorChanged.connect(lambda i, v: self.states.set(i, color_hex=v))
                 row.blendModeChanged.connect(lambda i, v: self.states.set(i, blend_mode=v))
                 row.opacityChanged.connect(lambda i, v: self.states.set(i, opacity=v))

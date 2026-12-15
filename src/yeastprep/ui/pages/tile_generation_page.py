@@ -11,10 +11,13 @@ from pathlib import Path
 
 from qtpy.QtCore import Signal
 from qtpy.QtWidgets import (
+    QCheckBox,
+    QFormLayout,
     QHBoxLayout,
     QLabel,
     QMessageBox,
     QPushButton,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -69,6 +72,21 @@ class TileGenerationPage(QWidget):
 
         self.tile_params_panel = TileParamsPanel()
         left_layout.addWidget(self.tile_params_panel)
+        self.add_markers = QCheckBox("Add two raw marker projections")
+        self.add_markers.setToolTip("Store green and magenta projections as separate tile channels.")
+        left_layout.addWidget(self.add_markers)
+        marker_form = QFormLayout()
+        self.marker_channels = []
+        for label, default in (("Green raw channel", 2), ("Magenta raw channel", 3)):
+            spin = QSpinBox()
+            spin.setRange(1, 128)
+            spin.setValue(default)
+            spin.setToolTip("Use the acquisition channel number. The first channel is 1.")
+            spin.setEnabled(False)
+            self.add_markers.toggled.connect(spin.setEnabled)
+            self.marker_channels.append(spin)
+            marker_form.addRow(label, spin)
+        left_layout.addLayout(marker_form)
         left_layout.addStretch(1)
 
         left.setMinimumWidth(320)
@@ -124,6 +142,7 @@ class TileGenerationPage(QWidget):
     # Project handling
 
     def _on_project_root_changed(self, root: str):
+        self.add_markers.setChecked(False)
         config = project_core.load_project_config(root)
         if config:
             self.tile_params_panel.set_params(config.tile_params)
@@ -236,8 +255,17 @@ class TileGenerationPage(QWidget):
             return
         self._source_stage = source_stage
         self._batch_tags_dropped = 0
+        marker_channels = None
+        if self.add_markers.isChecked():
+            marker_channels = tuple(spin.value() - 1 for spin in self.marker_channels)
+            if marker_channels[0] == marker_channels[1]:
+                QMessageBox.warning(self, "Tile Generation", "Choose two different raw marker channels.")
+                return
         self.batch_runner.start(
-            TileBatchWorker(paths, paths_root.tiles, self.tile_params_panel.params())
+            TileBatchWorker(
+                paths, paths_root.tiles, self.tile_params_panel.params(),
+                marker_channels=marker_channels,
+            )
         )
         self._update_batch_button_state()
 

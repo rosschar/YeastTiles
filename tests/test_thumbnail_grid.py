@@ -3,6 +3,7 @@
 import os
 from collections import Counter
 from time import monotonic
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -13,6 +14,8 @@ from qtpy.QtTest import QTest  # noqa: E402
 from qtpy.QtWidgets import QApplication, QScrollArea  # noqa: E402
 
 from tileclass.data import thumbnail_cache  # noqa: E402
+from tileclass.data.channel_state import ADDITIVE, OUTLINE, ChannelStateList  # noqa: E402
+from tileclass.widgets.thumbnail_colors_panel import ThumbnailColorsPanel  # noqa: E402
 from tileclass.widgets.thumbnail_grid import ThumbnailGridWidget  # noqa: E402
 
 PLANE = np.arange(64, dtype=np.uint8).reshape(1, 8, 8)
@@ -104,3 +107,36 @@ def test_failed_tile_can_recover_through_the_hover_preview(viewer, monkeypatch):
     assert grid.rgb_for("tile").max() > 0
     wait_for(lambda: "tile" in grid._pixmap_cache)
     assert "tile" not in grid._decode_errors
+
+
+def test_outline_toggle_leaves_cell_interior_visible(viewer, monkeypatch):
+    _scroll, grid = viewer
+    plane = np.zeros((3, 8, 8), dtype=np.uint8)
+    plane[1, 3, 3] = 255
+    plane[2, 1:7, 1:7] = 255
+    monkeypatch.setattr(thumbnail_cache, "load_plane", lambda _path: plane)
+    states = ChannelStateList(3)
+    states.set(1, color_hex="#00ff00", clim=(0, 255))
+    grid.set_channel_state(states)
+    grid.set_items(["tile"])
+    panel = ThumbnailColorsPanel(SimpleNamespace(channel_state=states, thumbnail_grid=grid))
+    try:
+        row = panel.rows[2]
+        filled = grid.rgb_for("tile")
+        assert filled[3, 3, 0] > 0
+
+        row._blend_radios[OUTLINE].click()
+        assert states[2].blend_mode == OUTLINE
+        outlined = grid.rgb_for("tile")
+        assert tuple(outlined[3, 3]) == (0, 255, 0)
+        assert outlined[1, 3, 0] > 0
+        assert not outlined[0, 3].any()
+        np.testing.assert_array_equal(grid.full_resolution_rgb("tile"), outlined)
+
+        row.visible_check.click()
+        assert not grid.rgb_for("tile")[1, 3].any()
+        row.visible_check.click()
+        row._blend_radios[ADDITIVE].click()
+        np.testing.assert_array_equal(grid.rgb_for("tile"), filled)
+    finally:
+        panel.close()

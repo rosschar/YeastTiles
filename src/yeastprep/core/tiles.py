@@ -22,6 +22,7 @@ import numpy as np
 import polars as pl
 import scipy.ndimage as ndi
 from tileclass.data.annotations import TileAnnotations
+from tileclass.source_stack import axis_slices, open_source_stack
 from tileclass.tile_container import TileContainer, write_container
 
 from .combined_tiff import load_combined_channels
@@ -54,17 +55,6 @@ class CellGeometry(NamedTuple):
     src: Slices  # region to read from
     dst: Slices  # region to write into
     centroid: tuple[float, float] | None = None  # (row, col), pixel coords
-
-
-def axis_slices(center: float, size: int, limit: int) -> tuple[slice, slice]:
-    """For one axis: (source slice, dest slice) for a size-length window
-    centered on `center`, clipped to the valid range [0, limit)."""
-    half = size // 2
-    start = int(round(center)) - half
-    end = start + size
-    src_start, src_end = max(start, 0), min(end, limit)
-    dst_start, dst_end = src_start - start, src_end - start
-    return slice(src_start, src_end), slice(dst_start, dst_end)
 
 
 def cell_geometry(mask: np.ndarray, size: int) -> list[CellGeometry]:
@@ -171,7 +161,7 @@ def _empty_index() -> pl.DataFrame:
 
 
 def export_tiles(
-    path, out_dir, params: TileParams = TileParams()
+    path, out_dir, params: TileParams = TileParams(), *, marker_channels=None
 ) -> TileExportResult:
     """Crop every cell in one combined-channel tiff's saved segmentation and
     pack them into a single `out_dir/<fov_id>.tiles` container (see
@@ -207,12 +197,34 @@ def export_tiles(
 
         fov_id = path.stem
         container_path = out_dir / f"{fov_id}.tiles"
+        marker_projections = []
+        metadata = {"field_shape": list(masks.shape)}
+        if marker_channels is not None:
+            stack = open_source_stack(path.parent.parent, fov_id, masks.shape)
+            if (
+                len(marker_channels) != 2
+                or len(set(marker_channels)) != 2
+                or any(channel < 0 or channel >= stack.n_channels for channel in marker_channels)
+            ):
+                raise ValueError(f"Select two different raw channels from 1 to {stack.n_channels}.")
+            marker_projections = [stack.projection(channel) for channel in marker_channels]
+            metadata.update(
+                raw_filename=stack.path.name,
+                raw_shape=list(stack.proxy.shape),
+                marker_channels=list(marker_channels),
+            )
 
         records = []
         cells = []
         for geom in cell_geometry(masks, params.size):
             cell_id = cell_id_for(fov_id, geom.label)
             crop = crop_cell(masks, brightfield, target, geom, params)
+            if marker_projections:
+                markers = np.stack([
+                    crop_to_uint8(marker, geom, params.size, params.contrast_lo_pct, params.contrast_hi_pct)
+                    for marker in marker_projections
+                ])
+                crop = np.concatenate((crop, markers), axis=0)
             # The centroid lets a later re-export find this same cell again
             # after its mask labels get renumbered -- see _carry_over_tags.
             cells.append((cell_id, geom.label, crop, {"centroid": list(geom.centroid)}))
@@ -229,7 +241,7 @@ def export_tiles(
             )
 
         tag_mapping = _carry_over_tags(container_path, masks, cells, fov_id)
-        write_container(container_path, cells)
+        write_container(container_path, cells, metadata=metadata)
         tags_moved = tags_dropped = 0
         if tag_mapping:
             annotations = TileAnnotations(str(container_path))

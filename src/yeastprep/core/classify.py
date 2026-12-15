@@ -21,6 +21,7 @@ from uuid import uuid4
 
 from tileclass.scan import scan_container
 from tileclass.tile_container import get_container, training_provenance_contains
+from tileclass.training.channels import DEFAULT_INPUT_CHANNELS, validate_tile_channels
 
 from .fs_status import list_visible
 from .predictions import Predictions, save_predictions
@@ -158,6 +159,10 @@ def classify_pool(pooled, classifier, progress_callback=None) -> ClassifyPoolRes
         (folder, [os.path.normpath(os.path.abspath(p)) for p in scan_container(folder)])
         for folder in pooled.folders
     ]
+    validate_tile_channels(
+        (path for _, paths in per_folder for path in paths),
+        getattr(classifier, "input_channels", DEFAULT_INPUT_CHANNELS),
+    )
     total = sum(len(paths) for _folder, paths in per_folder)
     trained_on = _usable_provenance(classifier)
 

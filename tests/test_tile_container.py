@@ -22,6 +22,18 @@ def _make_cells(n=3, size=8):
     ]
 
 
+def test_optional_field_metadata_round_trips_and_legacy_containers_open(tmp_path):
+    path = tmp_path / "fov.tiles"
+    write_container(path, _make_cells())
+    assert TileContainer(path).metadata == {}
+
+    metadata = {"field_shape": [32, 32], "raw_filename": "fov.nd2", "marker_channels": [1, 2]}
+    write_container(path, _make_cells(), metadata=metadata)
+    container = TileContainer(path)
+    assert container.metadata == metadata
+    np.testing.assert_array_equal(container.read("fov_cell00001"), _make_cells()[0][2])
+
+
 def test_round_trip_preserves_shape_dtype_and_values(tmp_path):
     cells = _make_cells()
     container_path = tmp_path / "fov.tiles"

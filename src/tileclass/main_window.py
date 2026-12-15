@@ -6,6 +6,7 @@ the first nine categories (in vocabulary order, shown in the legend under
 the toolbar) to the selected tiles.
 """
 
+from pathlib import Path
 
 from qtpy.QtCore import Qt
 from qtpy.QtGui import QAction, QImage, QKeySequence, QPixmap
@@ -31,7 +32,8 @@ from .classifiers import CLASSIFIERS
 from .data.channel_state import ChannelStateList, default_channel_state
 from .data.palette import category_color, readable_text_color
 from .data.pooled_annotations import PooledAnnotations
-from .tile_container import tile_display_name
+from .source_stack import cell_source_stack
+from .tile_container import container_and_cell, get_container, tile_display_name
 from .widgets.annotation_stats_panel import AnnotationStatsPanel
 from .widgets.manage_categories_dialog import ManageCategoriesDialog
 from .widgets.thumbnail_colors_panel import ThumbnailColorsPanel
@@ -61,6 +63,11 @@ class MainWindow(QMainWindow):
         # One TileAnnotations per pooled container (see
         # data/pooled_annotations.py) -- each keeps its own sidecar file.
         self.annotations = PooledAnnotations(folders)
+        self.channel_labels = {}
+        if all(Path(folder).parent.name == "05_tiles" for folder in self.annotations.folders):
+            self.channel_labels = {
+                0: "Brightfield", 1: "Target", 2: "Mask", 3: "Green marker", 4: "Magenta marker",
+            }
         self._category_colors = {}
         self._recompute_category_colors()
 
@@ -227,8 +234,34 @@ class MainWindow(QMainWindow):
         scroll.setWidget(label)
         scroll.setWidgetResizable(w < 800 and h < 800)
         layout.addWidget(scroll)
-        dlg.resize(min(w, 900), min(h, 900))
+        if Path(path).parent.parent.name == "05_tiles":
+            raw_stack_btn = QPushButton("Inspect Original Z Stack")
+            raw_stack_btn.clicked.connect(lambda: self._view_raw_stack(path, dlg))
+            layout.addWidget(raw_stack_btn)
+        dlg.resize(max(250, min(w, 900)), max(180, min(h, 900)))
         dlg.exec_()
+
+    def _view_raw_stack(self, path, parent):
+        from .widgets.raw_cell_dialog import RawCellDialog
+
+        try:
+            container_path, cell_id = container_and_cell(path)
+            container = get_container(container_path)
+            centroid = container.entries[cell_id].get("centroid")
+            if centroid is None:
+                raise ValueError("This tile lacks its cell position. Re-export the tiles first.")
+            tile = container.read(cell_id)
+            if tile.ndim != 3 or tile.shape[0] < 3 or tile.shape[1] != tile.shape[2]:
+                raise ValueError("This tile does not have a square YeastPrep segmentation mask.")
+            stack = cell_source_stack(container)
+            dialog = RawCellDialog(
+                stack, centroid, tile[2], container.metadata.get("marker_channels", ()), parent=parent,
+            )
+        except Exception as exc:
+            QMessageBox.warning(parent, "Original Z Stack", str(exc))
+            return
+        dialog.setWindowTitle(tile_display_name(path))
+        dialog.exec()
 
     def show_manage_categories_dialog(self):
         filter_before = self._category_filter

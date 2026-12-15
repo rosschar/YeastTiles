@@ -9,6 +9,7 @@ import numpy as np
 from torch.utils.data import Dataset
 
 from ..tile_container import container_and_cell, get_container
+from .channels import CHANNEL_PLANES, DEFAULT_INPUT_CHANNELS, MASK_PLANE, require_marker_planes
 
 
 class RandomGaussianNoise:
@@ -69,9 +70,8 @@ class ClassificationTransform:
         return self._transform(x)
 
 
-def load_crop_with_mask(path):
-    """Read a (brightfield, fluorescence, mask) crop into a (3, H, W)
-    float32 array in [0, 1]: the two intensity channels *unmasked*, then
+def load_crop_with_mask(path, input_channels=DEFAULT_INPUT_CHANNELS):
+    """Read a float32 crop in [0, 1]: the selected intensity channels *unmasked*, then
     the mask as 0/1. For callers that need to move the mask around before
     applying it (VICReg's augmentation jitters it -- see
     `training.vicreg.VICRegAugmentation`); everything else wants
@@ -80,36 +80,37 @@ def load_crop_with_mask(path):
     `path` is a virtual `<fov_id>.tiles/<cell_id>` container
     reference (see `tile_container.py`)."""
     container_path, cell_id = container_and_cell(path)
-    img = get_container(container_path).read(cell_id)
+    container = get_container(container_path)
+    require_marker_planes(container, container.entries[cell_id], input_channels)
+    img = container.read(cell_id)
     # Containers packed from the old per-cell tifs store channel-last.
     if img.shape[-1] == 3:
         img = img.transpose(2, 0, 1)
 
-    brightfield, fluorescence, mask = img[0], img[1], img[2]
-    valid = (mask == 255).astype(np.float32)
-    return np.stack(
-        [brightfield / 255.0, fluorescence / 255.0, valid], axis=0
-    ).astype(np.float32)
+    intensities = [img[CHANNEL_PLANES[channel]] / 255.0 for channel in input_channels]
+    valid = (img[MASK_PLANE] == 255).astype(np.float32)
+    return np.stack([*intensities, valid], axis=0).astype(np.float32)
 
 
-def load_masked_crop(path):
-    """Read a crop into a (2, H, W) float32 array in [0, 1] (brightfield,
-    fluorescence), zeroing pixels outside the mask. Shared by
+def load_masked_crop(path, input_channels=DEFAULT_INPUT_CHANNELS):
+    """Read selected intensity planes as float32 in [0, 1], zeroing pixels
+    outside the mask. Shared by
     `MaskedMicroscopyDataset`, `classifiers.yeast_efficientnet`, and
     (via `load_crop_with_mask`) `vicreg.TileViewPairDataset` so they can't
     silently diverge on how a crop is decoded."""
-    crop = load_crop_with_mask(path)
-    return crop[:2] * crop[2:3]
+    crop = load_crop_with_mask(path, input_channels)
+    return crop[:-1] * crop[-1:]
 
 
 class MaskedMicroscopyDataset(Dataset):
     """Wraps `load_masked_crop` in the `Dataset` interface, optionally
     paired with per-item labels and a transform."""
 
-    def __init__(self, file_paths, labels=None, transform=None):
+    def __init__(self, file_paths, labels=None, transform=None, *, input_channels=DEFAULT_INPUT_CHANNELS):
         self.file_paths = file_paths
         self.labels = labels
         self.transform = transform
+        self.input_channels = input_channels
 
     def __len__(self):
         return len(self.file_paths)
@@ -117,7 +118,7 @@ class MaskedMicroscopyDataset(Dataset):
     def __getitem__(self, idx):
         import torch
 
-        tensor_img = torch.from_numpy(load_masked_crop(self.file_paths[idx]))
+        tensor_img = torch.from_numpy(load_masked_crop(self.file_paths[idx], self.input_channels))
 
         if self.transform:
             tensor_img = self.transform(tensor_img)
