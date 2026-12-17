@@ -72,8 +72,11 @@ class TileGenerationPage(QWidget):
 
         self.tile_params_panel = TileParamsPanel()
         left_layout.addWidget(self.tile_params_panel)
-        self.add_markers = QCheckBox("Add two raw marker projections")
-        self.add_markers.setToolTip("Store green and magenta projections as separate tile channels.")
+        self.add_markers = QCheckBox("Add two marker projections")
+        self.add_markers.setToolTip(
+            "Store green and magenta projections as separate tile channels. "
+            "Processed stage channels are used when available."
+        )
         left_layout.addWidget(self.add_markers)
         marker_form = QFormLayout()
         self.marker_channels = []

@@ -10,8 +10,11 @@ from yeastprep.core import denoise as denoise_module
 from yeastprep.core.combined_tiff import (
     BRIGHTFIELD_CHANNEL,
     TARGET_CHANNEL,
+    ChannelDescriptor,
     combine_channels,
     read_combined_tiff,
+    read_processed_tiff,
+    write_processed_tiff,
 )
 from yeastprep.core.denoise import DenoiseParams, denoise_and_save, denoise_image, run_denoise
 
@@ -104,6 +107,36 @@ def test_denoise_and_save_denoises_both_channels_by_default(tmp_path, monkeypatc
 
     assert result.success, result.error
     assert len(calls) == 2
+
+
+def test_denoise_and_save_handles_and_merges_arbitrary_channels(tmp_path, monkeypatch):
+    path = tmp_path / "sample.tiff"
+    channels = tuple(_synthetic_image(seed=index).astype(np.float32) for index in range(4))
+    descriptors = tuple(
+        ChannelDescriptor(index, f"Channel {index}", "brightfield" if index == 0 else "fluorescence")
+        for index in range(4)
+    )
+    write_processed_tiff(path, channels, (1.0, 0.1, 0.1), descriptors=descriptors)
+    outdir = tmp_path / "02_denoised"
+
+    monkeypatch.setattr(
+        denoise_module, "run_denoise", lambda image, params: np.full_like(image, 333)
+    )
+    first = denoise_and_save(path, outdir, DenoiseParams(channels=(3,)))
+    assert first.success, first.error
+    first_channels, _scale, first_descriptors = read_processed_tiff(first.output_path)
+    assert np.all(first_channels[3] == 333)
+    assert np.array_equal(first_channels[2], channels[2])
+    assert first_descriptors == descriptors
+
+    monkeypatch.setattr(
+        denoise_module, "run_denoise", lambda image, params: np.full_like(image, 222)
+    )
+    second = denoise_and_save(path, outdir, DenoiseParams(channels=(2,)))
+    assert second.success, second.error
+    merged, _scale, _descriptors = read_processed_tiff(second.output_path)
+    assert np.all(merged[2] == 222)
+    assert np.all(merged[3] == 333)
 
 
 def test_denoise_and_save_reports_failure_without_raising(tmp_path):

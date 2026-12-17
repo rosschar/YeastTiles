@@ -1,4 +1,4 @@
-"""Before/after preview for the Deconvolve stage: target channel only
+"""Before/after preview for one selected fluorescence channel
 (deconvolution never touches brightfield -- see design.md).
 
 Built on the shared vispy-based `BeforeAfterPreviewPanel` (see

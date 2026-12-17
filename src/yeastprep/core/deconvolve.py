@@ -1,21 +1,32 @@
 """Deconvolution driver: optional Poisson-ML deconvolution
-(`core/deconvolution`) of a combined-channel tiff's target channel only,
+(`core/deconvolution`) of selected fluorescence channels,
 writing into 03_deconvolved/.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 import tifffile
 
-from .combined_tiff import read_combined_tiff, read_z_count, write_combined_tiff
+from .combined_tiff import (
+    BRIGHTFIELD_CHANNEL,
+    TARGET_CHANNEL,
+    read_processed_tiff,
+    read_z_count,
+    write_processed_tiff,
+)
 from .deconvolution import deconvolve
 
 
 @dataclass
 class DeconvolveParams:
     enabled: bool = False
+    channels: tuple[int, ...] = (TARGET_CHANNEL,)
+    # One wavelength-appropriate PSF per processed fluorescence channel.
+    psf_paths: dict[int, str] = field(default_factory=dict)
+    # Legacy channel-1 setting retained so old project files and callers
+    # migrate without losing their configured PSF.
     psf_path: str | None = None
     zoom: float = 1.0
     # Raw counts per z-slice (the camera's dark offset). The target channel
@@ -25,6 +36,11 @@ class DeconvolveParams:
     # Any further flat background, in summed counts.
     background: float = 0.0
     num_iter: int = 50
+
+    def psf_for_channel(self, channel: int) -> str | None:
+        return self.psf_paths.get(channel) or (
+            self.psf_path if channel == TARGET_CHANNEL else None
+        )
 
 
 def load_psf(path) -> np.ndarray:
@@ -99,9 +115,10 @@ def run_deconvolve(
     params: DeconvolveParams,
     pixel_size_um: float | None = None,
     n_z: int | None = None,
+    channel: int = TARGET_CHANNEL,
 ) -> np.ndarray:
-    """Deconvolve the target channel only -- brightfield has no PSF model
-    here (see design.md). The input is float32 summed counts (see
+    """Deconvolve one fluorescence channel -- brightfield has no compatible
+    PSF model here (see design.md). The input is float32 summed counts (see
     core/pipeline.py's `sum_project`), and the result stays float32 counts
     (background removed) rather than being rescaled to 16 bits: a single
     zinger can be thousands of times brighter than a dim cell, and any
@@ -116,15 +133,21 @@ def run_deconvolve(
     `effective_background`."""
     if not params.enabled:
         return target
-    if not params.psf_path:
-        raise ValueError("psf_path is required when deconvolution is enabled")
+    # Raw summed projections are normally float32, but legacy/synthetic
+    # stage files can hold uint16 fluorescence planes. Older PyTorch builds
+    # cannot construct tensors from uint16 arrays, and the solver models
+    # continuous counts in any case.
+    target = np.asarray(target, dtype=np.float32)
+    psf_path = params.psf_for_channel(channel)
+    if not psf_path:
+        raise ValueError(f"a PSF is required for fluorescence channel {channel}")
     problem = psf_spacing_problem(
-        read_pixel_size_um(params.psf_path), pixel_size_um, params.zoom
+        read_pixel_size_um(psf_path), pixel_size_um, params.zoom
     )
     if problem:
         raise ValueError(problem)
     background = effective_background(params, n_z)
-    psf = load_psf(params.psf_path)
+    psf = load_psf(psf_path)
     result = deconvolve(
         target,
         psf,
@@ -147,8 +170,8 @@ class DeconvolveProcessResult:
 def deconvolve_and_save(
     path: Path, outdir: Path, params: DeconvolveParams = DeconvolveParams()
 ) -> DeconvolveProcessResult:
-    """Deconvolve one combined-channel tiff's target channel and write the
-    result (same 2-channel layout, brightfield passed through unchanged)
+    """Deconvolve selected fluorescence planes and write the full channel
+    stack, with brightfield and unselected planes passed through unchanged,
     into `outdir` (03_deconvolved/). `path` is typically a file already in
     02_denoised/ if that stage ran, else 01_reduced/ -- see
     core.project.resolve_2d_source. Catches any exception so a batch run
@@ -158,12 +181,45 @@ def deconvolve_and_save(
     try:
         outdir.mkdir(parents=True, exist_ok=True)
 
-        brightfield, target, scale = read_combined_tiff(path)
+        source_channels, scale, descriptors = read_processed_tiff(path)
         n_z = read_z_count(path)
-        target = run_deconvolve(target, params, read_pixel_size_um(path), n_z)
-
         output_path = outdir / f"{path.stem}.tiff"
-        write_combined_tiff(output_path, brightfield, target, scale, n_z=n_z)
+        if params.enabled and output_path.exists():
+            existing_channels, _existing_scale, existing_descriptors = read_processed_tiff(
+                output_path
+            )
+            if len(existing_channels) != len(source_channels) or existing_descriptors != descriptors:
+                raise ValueError(
+                    "existing deconvolved output has a different channel layout; move it aside "
+                    "or rerun into a clean project before changing Data Reduction channels"
+                )
+        else:
+            existing_channels = source_channels
+
+        invalid = [
+            channel
+            for channel in params.channels
+            if channel == BRIGHTFIELD_CHANNEL or not 0 <= channel < len(source_channels)
+        ]
+        if invalid:
+            raise ValueError(f"invalid fluorescence channels selected for deconvolution: {invalid}")
+
+        selected = set(params.channels) if params.enabled else set()
+        pixel_size_um = read_pixel_size_um(path)
+        output_channels = tuple(
+            run_deconvolve(source, params, pixel_size_um, n_z, channel=index)
+            if index in selected
+            else existing_channels[index]
+            for index, source in enumerate(source_channels)
+        )
+
+        write_processed_tiff(
+            output_path,
+            output_channels,
+            scale,
+            n_z=n_z,
+            descriptors=descriptors,
+        )
 
         return DeconvolveProcessResult(path=path, success=True, output_path=output_path)
     except Exception as exc:

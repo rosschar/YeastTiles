@@ -20,7 +20,7 @@ from pathlib import Path
 from . import project as project_core
 from . import stages as stages_core
 from . import tiles as tiles_core
-from .combined_tiff import CELLPOSE_GUI_SUBDIR
+from .combined_tiff import CELLPOSE_GUI_SUBDIR, read_channel_count
 from .fs_status import list_visible
 
 STAGE_RAW = stages_core.STAGE_RAW
@@ -163,7 +163,11 @@ def _scan_stage(
                 )
             elif stage == project_core.STAGE_DENOISED and up_to_date:
                 n_channels = len(denoise_channels_done.get(path.stem, ()))
-                icon_state = "partial" if n_channels == 1 else "done"
+                try:
+                    total_channels = read_channel_count(path)
+                except Exception:
+                    total_channels = 2
+                icon_state = "partial" if n_channels < total_channels else "done"
             else:
                 icon_state = "done" if up_to_date else "stale"
         elif stage == STAGE_RAW:

@@ -25,7 +25,7 @@ from tileclass.data.annotations import TileAnnotations
 from tileclass.source_stack import axis_slices, open_source_stack
 from tileclass.tile_container import TileContainer, write_container
 
-from .combined_tiff import load_combined_channels
+from .combined_tiff import load_processed_channels, read_channel_descriptors
 from .fs_status import dir_has_files
 from .segmentation import load_saved_masks, seg_npy_path
 
@@ -184,7 +184,9 @@ def export_tiles(
                 error="No saved segmentation (_seg.npy) found -- run Segmentation first.",
             )
 
-        brightfield, target = load_combined_channels(path)
+        processed_channels = load_processed_channels(path)
+        descriptors = read_channel_descriptors(path)
+        brightfield, target = processed_channels[:2]
         if masks.shape != brightfield.shape:
             return TileExportResult(
                 path=path,
@@ -207,11 +209,25 @@ def export_tiles(
                 or any(channel < 0 or channel >= stack.n_channels for channel in marker_channels)
             ):
                 raise ValueError(f"Select two different raw channels from 1 to {stack.n_channels}.")
-            marker_projections = [stack.projection(channel) for channel in marker_channels]
+            processed_by_source = {
+                descriptor.source_index: processed_channels[index]
+                for index, descriptor in enumerate(descriptors)
+                if descriptor.source_index is not None
+            }
+            marker_projections = [
+                processed_by_source[channel]
+                if channel in processed_by_source
+                else stack.projection(channel)
+                for channel in marker_channels
+            ]
             metadata.update(
                 raw_filename=stack.path.name,
                 raw_shape=list(stack.proxy.shape),
                 marker_channels=list(marker_channels),
+                marker_projection_source=[
+                    "processed" if channel in processed_by_source else "raw"
+                    for channel in marker_channels
+                ],
             )
 
         records = []

@@ -6,7 +6,14 @@ import pytest
 import tifffile
 from pyvistra.io import save_tiff
 
-from yeastprep.core.combined_tiff import combine_channels, read_combined_tiff
+from yeastprep.core import deconvolve as deconvolve_module
+from yeastprep.core.combined_tiff import (
+    ChannelDescriptor,
+    combine_channels,
+    read_combined_tiff,
+    read_processed_tiff,
+    write_processed_tiff,
+)
 from yeastprep.core.deconvolve import (
     DeconvolveParams,
     deconvolve_and_save,
@@ -30,7 +37,7 @@ def test_run_deconvolve_disabled_is_passthrough():
 
 def test_run_deconvolve_enabled_requires_psf_path():
     target = _synthetic_image()
-    with pytest.raises(ValueError, match="psf_path"):
+    with pytest.raises(ValueError, match="PSF"):
         run_deconvolve(target, DeconvolveParams(enabled=True, psf_path=None))
 
 
@@ -48,6 +55,42 @@ def test_deconvolve_and_save_disabled_passthrough(tmp_path):
     out_bf, out_target, _ = read_combined_tiff(result.output_path)
     assert np.array_equal(out_bf, brightfield)
     assert np.array_equal(out_target, target)
+
+
+def test_deconvolve_and_save_processes_selected_fluorescence_channels(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "sample.tiff"
+    channels = tuple(_synthetic_image(seed=index).astype(np.float32) for index in range(4))
+    descriptors = (
+        ChannelDescriptor(0, "Brightfield", "brightfield"),
+        ChannelDescriptor(1, "DAPI", "target"),
+        ChannelDescriptor(2, "Green", "fluorescence"),
+        ChannelDescriptor(3, "Red", "fluorescence"),
+    )
+    write_processed_tiff(path, channels, (1.0, 0.1, 0.1), descriptors=descriptors)
+    calls = []
+
+    def fake_run(image, params, pixel_size_um, n_z, channel):
+        calls.append(channel)
+        return np.full_like(image, channel * 100)
+
+    monkeypatch.setattr(deconvolve_module, "run_deconvolve", fake_run)
+    params = DeconvolveParams(
+        enabled=True,
+        channels=(1, 3),
+        psf_paths={1: "dapi.tif", 3: "red.tif"},
+    )
+    result = deconvolve_and_save(path, tmp_path / "out", params)
+
+    assert result.success, result.error
+    output, _scale, output_descriptors = read_processed_tiff(result.output_path)
+    assert calls == [1, 3]
+    assert np.array_equal(output[0], channels[0].astype(np.uint16))
+    assert np.all(output[1] == 100)
+    assert np.array_equal(output[2], channels[2])
+    assert np.all(output[3] == 300)
+    assert output_descriptors == descriptors
 
 
 def test_deconvolve_and_save_reports_failure_without_raising(tmp_path):

@@ -20,6 +20,8 @@ from yeastprep.core.combined_tiff import (
     TARGET_CHANNEL,
     load_brightfield_channel,
     read_combined_tiff,
+    read_channel_descriptors,
+    read_processed_tiff,
     read_z_count,
 )
 from yeastprep.core.pipeline import (
@@ -36,9 +38,11 @@ from yeastprep.core.project import stage_file_status
 CHANNELS = ChannelSelection(brightfield=0, projection=1)
 
 
-def _write_synthetic_stack(path, Nz=8, Ny=32, Nx=32, scale=(0.3, 0.1, 0.1)):
+def _write_synthetic_stack(
+    path, Nz=8, Ny=32, Nx=32, scale=(0.3, 0.1, 0.1), n_channels=2
+):
     rng = np.random.default_rng(0)
-    data = rng.integers(0, 1000, size=(2, Nz, Ny, Nx)).astype(np.uint16)
+    data = rng.integers(0, 1000, size=(n_channels, Nz, Ny, Nx)).astype(np.uint16)
     save_tiff(path, data, scale=scale, input_axes="CZYX")
     return data
 
@@ -113,6 +117,32 @@ def test_process_and_save_round_trips(tmp_path):
     assert read_z_count(result.output_path) == 8
     assert np.array_equal(brightfield, combined[BRIGHTFIELD_CHANNEL])
     assert not np.array_equal(combined[BRIGHTFIELD_CHANNEL], combined[TARGET_CHANNEL])
+
+
+def test_process_and_save_projects_every_fluorescence_channel(tmp_path):
+    path = tmp_path / "synthetic.tif"
+    data = _write_synthetic_stack(path, Nz=8, Ny=32, Nx=32, n_channels=4)
+    selection = ChannelSelection(brightfield=2, projection=0)
+
+    result = process_and_save(
+        path,
+        tmp_path / "processed",
+        FlattenFieldParams(num_tiles_y=4, num_tiles_x=4),
+        selection,
+    )
+
+    assert result.success, result.error
+    processed, _scale, descriptors = read_processed_tiff(result.output_path)
+    assert len(processed) == 4
+    assert [descriptor.source_index for descriptor in descriptors] == [2, 0, 1, 3]
+    assert [descriptor.role for descriptor in descriptors] == [
+        "brightfield", "target", "fluorescence", "fluorescence"
+    ]
+    for output_index, source_index in enumerate((0, 1, 3), start=1):
+        assert np.array_equal(
+            processed[output_index], data[source_index].sum(axis=0, dtype=np.int64)
+        )
+    assert read_channel_descriptors(result.output_path) == descriptors
 
 
 @pytest.mark.parametrize(

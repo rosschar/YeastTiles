@@ -47,7 +47,7 @@ def main(argv=None):
         default=FlattenFieldParams().crop_border_percent,
         metavar="PERCENT",
         help="Keep a centered square after trimming at least this percentage from each edge "
-        f"of both channels (0 disables cropping; maximum {MAX_CROP_BORDER_PERCENT}).",
+        f"of every processed channel (0 disables cropping; maximum {MAX_CROP_BORDER_PERCENT}).",
     )
     parser.add_argument("--brightfield-channel", type=int, default=DEFAULT_CHANNELS.brightfield)
     parser.add_argument("--target-channel", type=int, default=DEFAULT_CHANNELS.projection)

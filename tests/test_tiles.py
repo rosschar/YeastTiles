@@ -13,7 +13,11 @@ from pyvistra.readers.imaris_writer import save_imaris
 from tileclass.source_stack import cell_source_stack
 from tileclass.tile_container import TileContainer, write_container
 
-from yeastprep.core.combined_tiff import combine_channels
+from yeastprep.core.combined_tiff import (
+    ChannelDescriptor,
+    combine_channels,
+    write_processed_tiff,
+)
 from yeastprep.core.segmentation import seg_npy_path
 from yeastprep.core.tiles import (
     TileParams,
@@ -102,6 +106,45 @@ def test_marker_export_preserves_model_planes_and_maps_back_to_raw_z(tmp_path):
     invalid = export_tiles(image_path, out, params, marker_channels=(1, 3))
     assert not invalid.success and "from 1 to 3" in invalid.error
     np.testing.assert_array_equal(TileContainer(container_path).read(cell_id), tile)
+
+
+def test_marker_export_uses_processed_marker_planes_when_available(tmp_path):
+    reduced = tmp_path / "01_reduced"
+    reduced.mkdir()
+    image_path = reduced / "field.tiff"
+    rng = np.random.default_rng(23)
+    processed = tuple(rng.random((32, 32), dtype=np.float32) * 1000 for _ in range(4))
+    descriptors = (
+        ChannelDescriptor(0, "Brightfield", "brightfield"),
+        ChannelDescriptor(3, "DAPI", "target"),
+        ChannelDescriptor(1, "Green", "fluorescence"),
+        ChannelDescriptor(2, "Red", "fluorescence"),
+    )
+    write_processed_tiff(
+        image_path, processed, (1.0, 0.1, 0.1), descriptors=descriptors
+    )
+    mask = np.zeros((32, 32), dtype=np.int32)
+    mask[8:16, 8:16] = 1
+    _write_synthetic_masks(image_path, mask)
+
+    raw = rng.integers(0, 4000, size=(1, 3, 4, 32, 32), dtype=np.uint16)
+    save_imaris(str(tmp_path / "field.ims"), raw, {}, resolution_levels=False)
+    params = TileParams(size=16)
+    result = export_tiles(
+        image_path, tmp_path / "05_tiles", params, marker_channels=(1, 2)
+    )
+
+    assert result.success, result.error
+    container = TileContainer(tmp_path / "05_tiles" / "field.tiles")
+    tile = container.read("field_cell00001")
+    geometry = cell_geometry(mask, params.size)[0]
+    for tile_index, processed_index in ((3, 2), (4, 3)):
+        expected = crop_to_uint8(
+            processed[processed_index], geometry, params.size,
+            params.contrast_lo_pct, params.contrast_hi_pct,
+        )
+        np.testing.assert_array_equal(tile[tile_index], expected)
+    assert container.metadata["marker_projection_source"] == ["processed", "processed"]
 
 
 def test_axis_slices_centers_window_when_fully_inside():

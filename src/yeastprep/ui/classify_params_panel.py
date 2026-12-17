@@ -47,7 +47,7 @@ class _TrainingInputs(QGroupBox):
             box = QCheckBox(label)
             box.setChecked(channel in selected)
             if channel in ("green", "magenta"):
-                box.setToolTip("Requires tiles exported with Add two raw marker projections.")
+                box.setToolTip("Requires tiles exported with Add two marker projections.")
             box.toggled.connect(on_changed)
             layout.addWidget(box, index // 2, index % 2)
             self.checkboxes[channel] = box

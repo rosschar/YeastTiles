@@ -499,12 +499,17 @@ class DeconvolvePreviewInput:
     target: object
     pixel_size_um: float | None  # the source file's, to check the PSF against
     n_z: int | None = None  # raw z-slices summed into target, for the background
+    channel: int = 1
 
 
 def _new_deconvolve_worker() -> SimplePipelineWorker:
     return SimplePipelineWorker(
         lambda payload, params: run_deconvolve(
-            payload.target, params, payload.pixel_size_um, payload.n_z
+            payload.target,
+            params,
+            payload.pixel_size_um,
+            payload.n_z,
+            channel=payload.channel,
         ),
         lambda request_id, source_id, payload, after: DeconvolvePipelineResult(
             request_id, source_id, payload.target, after

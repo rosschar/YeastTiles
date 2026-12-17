@@ -62,7 +62,7 @@ def require_marker_planes(container, entry, channels):
         labels = ", ".join(CHANNEL_LABELS[channel] for channel in markers)
         raise ValueError(
             f"{container.path.name} is missing {labels}. Export its tiles with "
-            "Add two raw marker projections or choose different inputs."
+            "Add two marker projections or choose different inputs."
         )
 
 

@@ -112,7 +112,7 @@ class ParamsPanel(QWidget):
         self.crop_border_percent.setValue(defaults.crop_border_percent)
         self.crop_border_percent.setToolTip(
             "After flattening, keep a centered square by trimming at least this percentage "
-            "from each edge of both channels. Off keeps the full field."
+            "from each edge of every channel. Off keeps the full field."
         )
         self.crop_border_percent.valueChanged.connect(self._emit_params)
         form.addRow("Border crop", self.crop_border_percent)
