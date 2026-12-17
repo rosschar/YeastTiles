@@ -18,7 +18,7 @@ def axis_slices(center: float, size: int, limit: int) -> tuple[slice, slice]:
 class SourceStack:
     """The raw stack and the full or centered-square field used for segmentation."""
 
-    def __init__(self, proxy, path, field_shape, channel_names=()):
+    def __init__(self, proxy, path, field_shape, channel_names=(), *, metadata=None):
         if len(proxy.shape) != 5 or min(proxy.shape) < 1:
             raise ValueError("The original stack must have time, Z, channel, row and column axes.")
         raw_shape = proxy.shape[-2:]
@@ -33,7 +33,24 @@ class SourceStack:
         self.field_shape = tuple(field_shape)
         self.origin = tuple((raw - n) // 2 for n, raw in zip(field_shape, raw_shape))
         self.channel_names = tuple(channel_names)
+        self.metadata = {} if metadata is None else metadata
         self.n_z, self.n_channels = proxy.shape[1:3]
+
+    def close(self):
+        close = getattr(self.proxy, "close", None)
+        if close is not None:
+            close()
+
+    def raw_crop_region(self, centroid, shape):
+        """Map a tile window to original XY, clipping at actual image edges."""
+        starts = (
+            int(round(center)) - size // 2 + offset
+            for center, size, offset in zip(centroid, shape, self.origin)
+        )
+        return tuple(
+            slice(max(0, start), min(limit, start + size))
+            for start, size, limit in zip(starts, shape, self.proxy.shape[-2:])
+        )
 
     def _plane(self, z, channel, src):
         slices = tuple(
@@ -78,7 +95,11 @@ def open_source_stack(root, stem, field_shape, *, filename=None):
     path = matches[0]
     proxy, metadata = load_image(str(path))
     names = [channel.get("name") for channel in (metadata.get("channels") or [])]
-    return SourceStack(proxy, path, field_shape, names)
+    try:
+        return SourceStack(proxy, path, field_shape, names, metadata=metadata)
+    except ValueError:
+        proxy.close()
+        raise
 
 
 def cell_source_stack(container):
@@ -102,5 +123,6 @@ def cell_source_stack(container):
     )
     expected = container.metadata.get("raw_shape")
     if expected is not None and tuple(expected) != tuple(stack.proxy.shape):
+        stack.close()
         raise ValueError("The original stack dimensions changed after the tiles were exported.")
     return stack

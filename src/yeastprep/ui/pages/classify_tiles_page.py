@@ -102,6 +102,12 @@ class ClassifyTilesPage(QWidget):
                 "sub-population without changing what training uses.",
             )
         )
+        export_stacks = QPushButton("Export 3D Tiles from Checked Fields...")
+        export_stacks.setToolTip(
+            "Save the original Z stack around every cell in the checked fields as an OME-TIFF."
+        )
+        export_stacks.clicked.connect(self._export_3d_tiles)
+        left_layout.addWidget(export_stacks)
         left_layout.addWidget(self._build_inference_group())
         left_layout.addWidget(self._build_embeddings_controls_group())
         left_layout.addStretch(1)
@@ -131,6 +137,11 @@ class ClassifyTilesPage(QWidget):
 
         self.status_label = QLabel("")
         outer.addWidget(self.status_label)
+
+    def _export_3d_tiles(self):
+        from tileclass.widgets.stack_export_dialog import show_stack_export
+
+        show_stack_export(self, fovs=self.pool.checked_fov_dirs())
 
     def _build_inference_group(self) -> QGroupBox:
         group = QGroupBox("Run Inference on Pool")

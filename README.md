@@ -257,6 +257,34 @@ time frame of the original acquisition, as the reduction pipeline does.
 Older tiles need a saved centroid
 and their matching `01_reduced` image so their crop can be aligned.
 
+
+### Export cropped 3D TIFFs for Fiji
+
+For individual cells, select tiles in the viewer and use **File → Export
+Selected Cells as 3D TIFFs**. To export across time points, check the desired
+fields in the **Classify Tiles** pool and click **Export 3D Tiles from Checked
+Fields**. The batch includes all cells in each checked field, regardless of
+annotation category. Choose an output folder. Each run creates a new
+`tile_stacks_*` folder with one subfolder per field and one losslessly
+compressed `<cell_id>_stack.ome.tif` per cell. Cancelling keeps completed TIFFs.
+
+The TIFF contains the original pixel values, acquisition channels, and every
+Z slice at the cell's XY coordinates. The XY window uses the tile size
+and can include nearby cells. At the raw image boundary, the crop stops
+at the last acquired pixel. For source files with multiple time frames, the
+export uses the first frame, which is the frame used for segmentation.
+Checking fields from multiple experimental time points includes each of those
+source files.
+
+Use **Plugins → Bio-Formats → Bio-Formats Importer** in Fiji to open the TIFF
+as a hyperstack. The TIFF stores the source reader's available pixel and Z
+spacing, channel names and wavelengths, and the crop's origin in the source.
+Each TIFF also embeds an acquisition metadata bundle in its OME annotation
+so the information travels with an individual crop. The same information is
+available in the field folder as `source_metadata.json` and any copied
+microscope metadata text files. Use the original image as the authoritative
+record for proprietary fields the source readers do not expose.
+
 Annotating: click / Shift-click / Ctrl-click (or Ctrl+A) to select tiles,
 then press a number key to apply that category -- the legend under the
 toolbar lists them (Annotate > Manage Categories... edits the list). The list

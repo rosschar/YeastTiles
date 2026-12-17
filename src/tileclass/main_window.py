@@ -212,7 +212,13 @@ class MainWindow(QMainWindow):
         self.colors_panel.refresh_ui()
 
     def _on_selection_changed(self, paths):
+        self.export_3d_selected_action.setEnabled(bool(paths))
         self._update_status()
+
+    def _export_3d_selection(self):
+        from .widgets.stack_export_dialog import show_stack_export
+
+        show_stack_export(self, selected_paths=self.thumbnail_grid.selected_paths)
 
     def _on_thumbnail_decoded(self, path):
         self._update_channel_state()
@@ -647,6 +653,12 @@ class MainWindow(QMainWindow):
         return action
 
     def _setup_menu(self):
+        file_menu = self.menuBar().addMenu("&File")
+        self.export_3d_selected_action = self._add_action(
+            file_menu, "Export Selected Cells as 3D TIFFs...", self._export_3d_selection
+        )
+        self.export_3d_selected_action.setEnabled(False)
+
         view_menu = self.menuBar().addMenu("&View")
         self._add_action(view_menu, "Previous Page", self._prev_page, ["Left", "PgUp"])
         self._add_action(view_menu, "Next Page", self._next_page, ["Right", "PgDown"])
