@@ -139,6 +139,16 @@ Pipeline, in order (see [design.md](design.md) for the full rationale):
 3. **Deconvolve (03_deconvolved)** -- optional, Poisson-ML deconvolution of
    the target channel only (brightfield has no PSF model). Reads from
    02_denoised if that ran, else 01_reduced.
+   Open a field on the **Deconvolve** tab, then click **Fill from image
+   metadata** in the **PSF Calculator**. The calculator matches the field
+   to its original acquisition and lists its fluorescence channels. It
+   uses the selected channel's emission wavelength and fills the available
+   NA, immersion RI, sampling and axial range. A same-stem microscope
+   metadata text file can supply objective settings and the acquired Z span.
+   Confirm the sample RI and enter any missing values. The calculator's
+   numerical axial spacing and grid settings can still be set independently.
+   Selecting a fluorescence channel here configures the PSF. Deconvolution
+   uses that PSF on the project's existing target channel.
 4. **Segment**: Cellpose masks each cell in the brightfield channel of
    whichever 2D stage is currently the "source" (see below) -- masks are
    cellpose's own `_seg.npy` sidecars, kept in a `.cellpose_bf/` subfolder

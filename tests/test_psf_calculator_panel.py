@@ -1,0 +1,108 @@
+"""PSF metadata controls keep manual settings and follow the chosen channel."""
+
+import os
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+pytest.importorskip("pyvistra")
+
+from qtpy.QtCore import QEventLoop, QTimer  # noqa: E402
+from qtpy.QtWidgets import QApplication  # noqa: E402
+
+from yeastprep.core.channels import ChannelSelection  # noqa: E402
+from yeastprep.core.psf_metadata import PSFChannel, PSFImageMetadata  # noqa: E402
+from yeastprep.ui import psf_calculator_panel  # noqa: E402
+
+
+@pytest.fixture
+def panel():
+    app = QApplication.instance() or QApplication([])
+    widget = psf_calculator_panel.PSFCalculatorPanel()
+    yield widget
+    widget.shutdown()
+    widget.close()
+    app.processEvents()
+
+
+def test_fill_button_reads_current_field_and_channel_changes_use_emission(panel, monkeypatch, tmp_path):
+    original = tmp_path / "field.ims"
+    stage = tmp_path / "02_denoised" / "field.tiff"
+    metadata = PSFImageMetadata(
+        original, (PSFChannel(1, "Green", 529.0), PSFChannel(2, "Red", 600.0)),
+        na=1.42, immersion_ri=1.518, pixel_xy_um=(0.1, 0.1), axial_range_um=6.0,
+    )
+    requests = []
+
+    def read(root, path, pattern, brightfield):
+        requests.append((root, path, pattern, brightfield))
+        return metadata
+
+    monkeypatch.setattr(psf_calculator_panel, "read_psf_image_metadata", read)
+    assert not panel.fill_metadata_btn.isEnabled()
+    panel.set_image_metadata_source(tmp_path, stage, channels=ChannelSelection(0, 2))
+    panel.set_target_spacing(None, zoom=2.0)
+    panel.ns_auto.setChecked(False)
+    panel.ns.setValue(1.45)
+    panel.dz.setValue(0.08)
+
+    loop = QEventLoop()
+    timer = QTimer()
+    timer.setSingleShot(True)
+    timer.timeout.connect(loop.quit)
+    panel._metadata_task.succeeded.connect(loop.quit)
+    panel._metadata_task.failed.connect(loop.quit)
+    timer.start(4000)
+    panel.fill_metadata_btn.click()
+    loop.exec_()
+    assert timer.isActive()
+    timer.stop()
+
+    assert requests == [(tmp_path, stage, "*.ims", 0)]
+    assert panel.fluorescence_channel.currentData().name == "Red"
+    assert panel.wavelength.value() == pytest.approx(0.600)
+    assert panel.na.value() == pytest.approx(1.42)
+    assert panel.ni.value() == pytest.approx(1.518)
+    assert panel.ns.isEnabled() and panel.ns.value() == pytest.approx(1.45)
+    assert panel.dxy.value() == pytest.approx(0.05)
+    assert panel.axial_range.value() == pytest.approx(6.0)
+    assert panel.dz.value() == pytest.approx(0.08)
+
+    panel._psf = object()  # a previously computed preview must be computed again
+    panel.save_btn.setEnabled(True)
+    panel.fluorescence_channel.setCurrentIndex(0)
+    assert panel.wavelength.value() == pytest.approx(0.529)
+    assert not panel.save_btn.isEnabled()
+
+
+def test_missing_settings_remain_editable_and_unchanged(panel, tmp_path):
+    original = tmp_path / "field.ims"
+    panel.set_image_metadata_source(tmp_path, tmp_path / "field.tiff")
+    panel._requested_source = panel._metadata_source
+    panel.na.setValue(1.31)
+    panel.ni.setValue(1.5)
+    panel.wavelength.setValue(0.56)
+    panel._metadata_loaded(PSFImageMetadata(
+        original, (PSFChannel(1, "Unknown marker", None),),
+        na=None, immersion_ri=None, pixel_xy_um=None, axial_range_um=None,
+    ))
+    assert panel.na.isEnabled() and panel.na.value() == pytest.approx(1.31)
+    assert panel.ni.isEnabled() and panel.ni.value() == pytest.approx(1.5)
+    assert panel.ns.isEnabled() and panel.ns.value() == pytest.approx(1.5)
+    assert panel.wavelength.isEnabled() and panel.wavelength.value() == pytest.approx(0.56)
+    assert panel.dxy.isEnabled()
+    assert "Enter the emission wavelength" in panel.status_label.text()
+
+
+def test_switching_source_discards_previous_metadata_result(panel, tmp_path):
+    panel.set_image_metadata_source(tmp_path, tmp_path / "old.tiff")
+    panel._requested_source = panel._metadata_source
+    panel.na.setValue(1.25)
+    panel.set_image_metadata_source(tmp_path, tmp_path / "new.tiff")
+    panel._metadata_loaded(PSFImageMetadata(
+        tmp_path / "old.ims", (PSFChannel(1, "Red", 600),),
+        na=1.42, immersion_ri=1.518, pixel_xy_um=(0.1, 0.1), axial_range_um=6.0,
+    ))
+    assert panel.fill_metadata_btn.isEnabled()
+    assert panel.fluorescence_channel.count() == 0
+    assert panel.na.value() == pytest.approx(1.25)

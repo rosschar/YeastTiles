@@ -8,9 +8,10 @@ see core/psf_calc.py's module docstring for why.
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
-from qtpy.QtCore import Signal
+from qtpy.QtCore import Qt, Signal
 from qtpy.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -26,6 +27,9 @@ from qtpy.QtWidgets import (
 
 from tileclass.contrast import compute_percentile_clim
 from yeastprep.core.psf_calc import PSFCalcParams, compute_2d_psf, save_psf
+from yeastprep.core.psf_metadata import read_psf_image_metadata
+
+from .common.background_task import BackgroundTask
 
 
 class PSFCalculatorPanel(QWidget):
@@ -38,13 +42,22 @@ class PSFCalculatorPanel(QWidget):
         super().__init__(parent)
         self._psf = None
         self._spacing = None
-        self._target_spacing = None  # image pixel / zoom, from the Deconvolve tab
+        self._target_spacing = None  # displayed image pixel / zoom
+        self._raw_pixel_um = None
+        self._zoom = 1.0
+        self._metadata_source = None
+        self._requested_source = None
+        self._metadata_summary = ""
+        self._metadata_task = BackgroundTask(self)
+        self._metadata_task.succeeded.connect(self._metadata_loaded)
+        self._metadata_task.failed.connect(self._metadata_failed)
 
         outer = QHBoxLayout(self)
 
         left = QWidget()
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.addWidget(self._build_metadata_group())
         left_layout.addWidget(self._build_optics_group())
         left_layout.addWidget(self._build_grid_group())
         left_layout.addLayout(self._build_actions_row())
@@ -67,11 +80,34 @@ class PSFCalculatorPanel(QWidget):
         right_layout.addWidget(self.canvas, 1)
 
         self.status_label = QLabel("")
+        self.status_label.setTextFormat(Qt.PlainText)
+        self.status_label.setWordWrap(True)
         right_layout.addWidget(self.status_label)
 
         outer.addWidget(right, 1)
 
+        for widget in (self.wavelength, self.na, self.ni, self.ns, self.dxy,
+                       self.nxy, self.dz, self.axial_range, self.axial_oversample):
+            widget.valueChanged.connect(self._invalidate_psf)
+        for checkbox in (self.ns_auto, self.dxy_match, self.pixel_integrated):
+            checkbox.toggled.connect(self._invalidate_psf)
+
     # ------------------------------------------------------------------
+
+    def _build_metadata_group(self):
+        group = QGroupBox("Image metadata")
+        form = QFormLayout(group)
+        self.fill_metadata_btn = QPushButton("Fill from image metadata")
+        self.fill_metadata_btn.setToolTip("Open a field on Deconvolve to use its original image metadata.")
+        self.fill_metadata_btn.setEnabled(False)
+        self.fill_metadata_btn.clicked.connect(self._load_metadata)
+        form.addRow(self.fill_metadata_btn)
+        self.fluorescence_channel = QComboBox()
+        self.fluorescence_channel.setPlaceholderText("Fill from image metadata first")
+        self.fluorescence_channel.setEnabled(False)
+        self.fluorescence_channel.currentIndexChanged.connect(self._apply_channel_wavelength)
+        form.addRow("Fluorescence channel", self.fluorescence_channel)
+        return group
 
     def _build_optics_group(self) -> QGroupBox:
         group = QGroupBox("Optics")
@@ -184,22 +220,145 @@ class PSFCalculatorPanel(QWidget):
 
     # ------------------------------------------------------------------
 
-    def set_target_spacing(self, dxy_um: float | None):
-        """The lateral spacing a PSF for the image shown on the Deconvolve
-        tab needs (pixel size / zoom), or None when no calibrated image is
-        open."""
+    def set_image_metadata_source(self, root=None, path=None, *, raw_pattern="*.ims", channels=None):
+        source = (root, path, raw_pattern, channels) if root and path else None
+        if source == self._metadata_source:
+            return
+        self._metadata_source = source
+        self._requested_source = None
+        self._raw_pixel_um = None
+        self._metadata_summary = ""
+        self.fluorescence_channel.clear()
+        self.fluorescence_channel.setEnabled(False)
+        self.fill_metadata_btn.setEnabled(bool(source) and not self._metadata_task.is_running())
+        self._invalidate_psf()
+        self._sync_dxy()
+        self.status_label.setText("")
+
+    def _load_metadata(self):
+        source = self._metadata_source
+        if source is None or self._metadata_task.is_running():
+            return
+        root, path, pattern, channels = source
+        brightfield = channels.brightfield if channels is not None else None
+        self._requested_source = source
+        self.fill_metadata_btn.setEnabled(False)
+        self.fluorescence_channel.setEnabled(False)
+        self.status_label.setText("Reading image metadata…")
+        self._metadata_task.start(lambda: read_psf_image_metadata(root, path, pattern, brightfield))
+
+    def _metadata_loaded(self, metadata):
+        self.fill_metadata_btn.setEnabled(bool(self._metadata_source))
+        if self._requested_source is None or self._requested_source != self._metadata_source:
+            return
+
+        if self.ns_auto.isChecked():
+            # Free the sample RI for editing without changing its prior effective value.
+            sample_ri = self.ni.value()
+            self.ns_auto.setChecked(False)
+            self.ns.setValue(sample_ri)
+
+        missing = []
+        for label, widget, value in (
+            ("NA", self.na, metadata.na),
+            ("immersion RI", self.ni, metadata.immersion_ri),
+            ("axial range", self.axial_range, metadata.axial_range_um),
+        ):
+            if not self._fill_value(widget, value):
+                missing.append(label)
+
+        self._raw_pixel_um = None
+        if metadata.pixel_xy_um:
+            dx, dy = metadata.pixel_xy_um
+            if abs(dx - dy) / max(dx, dy) <= 0.02:
+                self._raw_pixel_um = dx
+        spacing = self._matched_spacing()
+        can_match_spacing = spacing is not None and self.dxy.minimum() <= spacing <= self.dxy.maximum()
+        self.dxy_match.setChecked(can_match_spacing)
+        self._sync_dxy()
+        if not can_match_spacing:
+            missing.append("lateral spacing")
+
+        channel_config = self._requested_source[3]
+        target = channel_config.projection if channel_config is not None else None
+        combo = self.fluorescence_channel
+        combo.blockSignals(True)
+        combo.clear()
+        for channel in metadata.channels:
+            detail = f"{channel.emission_nm:g} nm" if channel.emission_nm is not None else "emission unavailable"
+            combo.addItem(f"{channel.index + 1} · {channel.name} ({detail})", channel)
+        combo.blockSignals(False)
+        combo.setEnabled(bool(metadata.channels))
+
+        self._metadata_summary = f"Read {metadata.source.name}. Confirm the sample RI."
+        if missing:
+            self._metadata_summary += " Enter or check " + ", ".join(missing) + " manually."
+        if metadata.channels:
+            index = next((i for i, channel in enumerate(metadata.channels) if channel.index == target), 0)
+            combo.setCurrentIndex(index)
+            self._apply_channel_wavelength()
+        else:
+            self.status_label.setText(self._metadata_summary + " No fluorescence channel was found.")
+
+    def _metadata_failed(self, message):
+        self.fill_metadata_btn.setEnabled(bool(self._metadata_source))
+        if self._requested_source is not None and self._requested_source == self._metadata_source:
+            self.fluorescence_channel.setEnabled(bool(self.fluorescence_channel.count()))
+            self.status_label.setText(f"Could not fill from image metadata. {message}")
+
+    @staticmethod
+    def _fill_value(widget, value):
+        if value is None or not widget.minimum() <= value <= widget.maximum():
+            return False
+        widget.setValue(value)
+        return True
+
+    def _apply_channel_wavelength(self, *_args):
+        channel = self.fluorescence_channel.currentData()
+        if channel is None:
+            return
+        wavelength = None if channel.emission_nm is None else channel.emission_nm / 1000
+        filled = self._fill_value(self.wavelength, wavelength)
+        note = "" if filled else f" Enter the emission wavelength for {channel.name} manually."
+        self.status_label.setText(self._metadata_summary + note)
+
+    def set_target_spacing(self, dxy_um: float | None, *, zoom=1.0):
+        """Use the displayed TIFF sampling, with a matching raw image as fallback."""
         self._target_spacing = dxy_um
+        self._zoom = zoom
         self._sync_dxy()
 
+    def _matched_spacing(self):
+        if self._target_spacing is not None:
+            return self._target_spacing
+        if self._raw_pixel_um is not None:
+            return self._raw_pixel_um / self._zoom
+        return None
+
     def _sync_dxy(self, *_args):
-        if self._target_spacing is None:
+        spacing = self._matched_spacing()
+        if spacing is None:
             self.dxy_match.setText("Match the shown image (none open)")
         else:
-            self.dxy_match.setText(f"Match the shown image ({self._target_spacing:.4f} um)")
+            self.dxy_match.setText(f"Match the shown image ({spacing:.4f} um)")
         matching = self.dxy_match.isChecked()
         self.dxy.setEnabled(not matching)
-        if matching and self._target_spacing is not None:
-            self.dxy.setValue(self._target_spacing)
+        if matching:
+            self._fill_value(self.dxy, spacing)
+
+    def _invalidate_psf(self, *_args):
+        if self._psf is None:
+            return
+        self._psf = self._spacing = None
+        self.save_btn.setEnabled(False)
+        self.ax.clear()
+        self.ax.set_title("PSF preview (sum-projected)")
+        self.ax.axis("off")
+        self.canvas.draw_idle()
+        self.status_label.setText("PSF settings changed. Compute again to preview or save.")
+
+    def shutdown(self):
+        self._metadata_task.shutdown()
 
     def _params(self) -> PSFCalcParams:
         return PSFCalcParams(
@@ -216,7 +375,10 @@ class PSFCalculatorPanel(QWidget):
         )
 
     def _compute(self):
-        if self.dxy_match.isChecked() and self._target_spacing is None:
+        spacing = self._matched_spacing()
+        if self.dxy_match.isChecked() and (
+            spacing is None or not self.dxy.minimum() <= spacing <= self.dxy.maximum()
+        ):
             self.status_label.setText(
                 "Open an image on the Deconvolve tab to match its pixel size, "
                 "or uncheck 'Match the shown image' and enter a lateral spacing."

@@ -206,6 +206,7 @@ class DeconvolvePage(QWidget):
         return source.name if source is not None else None
 
     def _on_project_root_changed(self, root: str):
+        self._clear_psf_source()
         config = project_core.load_project_config(root)
         override = config.deconvolve_source_stage if config else None
         self.source_combo.blockSignals(True)
@@ -229,6 +230,7 @@ class DeconvolvePage(QWidget):
         self._output_target = None
         self.preview_panel.clear()
         self.preview_source_label.clear_path()
+        self._clear_psf_source()
         self._refresh_source_status()
         self._update_batch_button_state()
         self.tree_panel.refresh()
@@ -262,6 +264,7 @@ class DeconvolvePage(QWidget):
         # Whatever's showing next, a preview still running (or debounced)
         # for the previous selection mustn't land on top of it.
         self.controller.invalidate()
+        self._clear_psf_source()
         self.preview_source_label.set_path(path)
         if mode == "saved":
             self._load_saved_output(path)
@@ -317,7 +320,20 @@ class DeconvolvePage(QWidget):
             f"{Path(path).name}: showing saved output. Click 'Do it' to tune live."
         )
 
+    def _clear_psf_source(self):
+        self._pixel_size_um = None
+        self._n_z = None
+        self.psf_calculator_panel.set_image_metadata_source()
+        self._update_psf_target_spacing()
+        self._update_background_display()
+
     def _set_pixel_size(self, path):
+        root = self.tree_panel.project_root()
+        config = project_core.load_project_config(root) if root else None
+        self.psf_calculator_panel.set_image_metadata_source(
+            root, path, raw_pattern=self.tree_panel.raw_pattern(),
+            channels=config.channels if config else None,
+        )
         try:
             self._pixel_size_um = read_pixel_size_um(path)
         except Exception:
@@ -337,7 +353,7 @@ class DeconvolvePage(QWidget):
         image needs: its pixel size divided by the current zoom."""
         zoom = self.params_panel.params().zoom
         self.psf_calculator_panel.set_target_spacing(
-            self._pixel_size_um / zoom if self._pixel_size_um else None
+            self._pixel_size_um / zoom if self._pixel_size_um else None, zoom=zoom
         )
 
     def _preview_input(self) -> DeconvolvePreviewInput:
@@ -487,5 +503,6 @@ class DeconvolvePage(QWidget):
 
     def shutdown(self):
         settings.set_default_deconvolve_params(self.params_panel.params())
+        self.psf_calculator_panel.shutdown()
         self.controller.shutdown()
         self.batch_runner.shutdown()
