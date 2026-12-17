@@ -14,18 +14,34 @@ def test_round_trip(tmp_path):
     config = ProjectConfig(raw_pattern="*.czi")
     config.flatten_params.crop_border_percent = 10
     config.segmentation_params.diameter = 42.0
+    config.denoise_params.channels = (0, 1, 2, 3)
+    config.deconvolve_params.channels = (1, 2, 3)
+    config.deconvolve_params.psf_paths = {1: "dapi.tif", 2: "green.tif", 3: "red.tif"}
     save_project_config(tmp_path, config)
 
     loaded = load_project_config(tmp_path)
     assert loaded.raw_pattern == "*.czi"
     assert loaded.flatten_params.crop_border_percent == 10
     assert loaded.segmentation_params.diameter == 42.0
+    assert loaded.denoise_params.channels == (0, 1, 2, 3)
+    assert loaded.deconvolve_params.channels == (1, 2, 3)
+    assert loaded.deconvolve_params.psf_paths == {
+        1: "dapi.tif", 2: "green.tif", 3: "red.tif"
+    }
     assert not list(tmp_path.glob(".yeastprep_project.json.tmp"))
 
 
 def test_older_config_defaults_to_uncropped(tmp_path):
     ProjectPaths(tmp_path).config_path.write_text('{"flatten_params": {"offset_um": 1.0}}')
     assert load_project_config(tmp_path).flatten_params.crop_border_percent == 0
+
+
+def test_older_deconvolve_psf_migrates_to_target_channel(tmp_path):
+    ProjectPaths(tmp_path).config_path.write_text(
+        '{"deconvolve_params": {"enabled": true, "psf_path": "legacy.tif"}}'
+    )
+    params = load_project_config(tmp_path).deconvolve_params
+    assert params.psf_for_channel(1) == "legacy.tif"
 
 
 def test_missing_config_loads_as_none(tmp_path):

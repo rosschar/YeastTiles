@@ -22,13 +22,17 @@ from qtpy.QtWidgets import (
 )
 
 from yeastprep.core import project as project_core
-from yeastprep.core.combined_tiff import BRIGHTFIELD_CHANNEL, TARGET_CHANNEL, load_combined_channels
+from yeastprep.core.combined_tiff import (
+    descriptor_label,
+    load_processed_channels,
+    read_channel_descriptors,
+)
 from yeastprep.core.denoise import DenoiseParams
 
 from .. import settings
 from ..common.batch_runner import BatchRunner
 from ..common.preview_source_label import PreviewSourceLabel
-from ..denoise_params_panel import CHANNEL_LABELS, DenoiseParamsPanel
+from ..denoise_params_panel import DenoiseParamsPanel
 from ..diagnostics.denoise_preview_panel import DenoisePreviewPanel
 from ..project_tree_panel import ProjectTreePanel
 from ..worker import DenoiseBatchWorker, DenoiseController
@@ -48,6 +52,7 @@ class DenoisePage(QWidget):
         self._mode = "live"
         self._source = {}  # channel -> image
         self._output = {}  # channel -> image, saved mode only
+        self._channel_labels = {}
         self._source_generation = 0
         self._batch_root = None
         self._batch_channels = ()
@@ -105,6 +110,7 @@ class DenoisePage(QWidget):
         self.tree_panel.project_root_changed.connect(self._update_batch_button_state)
         self.tree_panel.checked_changed.connect(self._update_batch_button_state)
         self.tree_panel.refreshed.connect(self._update_batch_button_state)
+        self.tree_panel.refreshed.connect(self._refresh_available_channels)
 
         self.controller = DenoiseController()
         self.controller.result_ready.connect(self._on_result_ready)
@@ -126,12 +132,28 @@ class DenoisePage(QWidget):
         if config:
             self.params_panel.set_params(config.denoise_params)
             self.status_label.setText("Loaded denoise parameters from this project.")
+        self._refresh_available_channels()
+
+    def _refresh_available_channels(self, *_args):
+        paths = self.tree_panel.all_paths_for_stage(project_core.STAGE_REDUCED)
+        if not paths:
+            return
+        try:
+            descriptors = read_channel_descriptors(paths[0])
+        except Exception:
+            return
+        labels = {
+            index: descriptor_label(index, descriptor)
+            for index, descriptor in enumerate(descriptors)
+        }
+        self._channel_labels = labels
+        self.params_panel.set_available_channels(labels)
 
     # ------------------------------------------------------------------
     # File selection -> preview
 
     def _channel_label(self) -> str:
-        return CHANNEL_LABELS.get(self.params_panel.preview_channel(), "")
+        return self._channel_labels.get(self.params_panel.preview_channel(), "")
 
     def load_selection(self, stage: str, path: str, mode: str):
         self.preview_source_label.set_path(path)
@@ -140,19 +162,26 @@ class DenoisePage(QWidget):
         elif mode == "saved":
             self._load_saved_output(path)
 
-    def _set_source(self, brightfield, target):
-        self._source = {BRIGHTFIELD_CHANNEL: brightfield, TARGET_CHANNEL: target}
+    def _set_source(self, channels, descriptors):
+        self._source = dict(enumerate(channels))
+        labels = {
+            index: descriptor_label(index, descriptor)
+            for index, descriptor in enumerate(descriptors)
+        }
+        self._channel_labels = labels
+        self.params_panel.set_available_channels(labels)
         self._source_generation += 1
 
     def _load_live_source(self, path: str):
         self.controller.invalidate()  # drop any preview of the previous file
         try:
-            brightfield, target = load_combined_channels(path)
+            channels = load_processed_channels(path)
+            descriptors = read_channel_descriptors(path)
         except Exception as exc:
             self.status_label.setText(f"Failed to load {path}: {exc}")
             return
         self._mode = "live"
-        self._set_source(brightfield, target)
+        self._set_source(channels, descriptors)
         self._output = {}
         self._render()
         self.status_label.setText(f"{Path(path).name}: click Preview to denoise the shown channel.")
@@ -165,17 +194,18 @@ class DenoisePage(QWidget):
         paths_root = self.tree_panel.project_paths()
         source_path = paths_root.reduced / f"{Path(path).stem}.tiff" if paths_root else None
         try:
-            out_brightfield, out_target = load_combined_channels(path)
+            output_channels = load_processed_channels(path)
+            descriptors = read_channel_descriptors(path)
             if source_path is not None and source_path.exists():
-                src_brightfield, src_target = load_combined_channels(source_path)
+                source_channels = load_processed_channels(source_path)
             else:
-                src_brightfield, src_target = out_brightfield, out_target
+                source_channels = output_channels
         except Exception as exc:
             self.status_label.setText(f"Failed to load {path}: {exc}")
             return
         self._mode = "saved"
-        self._set_source(src_brightfield, src_target)
-        self._output = {BRIGHTFIELD_CHANNEL: out_brightfield, TARGET_CHANNEL: out_target}
+        self._set_source(source_channels, descriptors)
+        self._output = dict(enumerate(output_channels))
         self._render()
         self.status_label.setText(f"{Path(path).name}: showing saved output.")
 
@@ -273,12 +303,33 @@ class DenoisePage(QWidget):
         params: DenoiseParams = self.params_panel.params()
         if paths_root is None or not paths or not params.channels:
             return
+        problem = self._channel_layout_problem(paths)
+        if problem:
+            QMessageBox.warning(self, "yeastprep", problem)
+            return
 
         self._batch_root = str(paths_root.root)
         self._batch_channels = params.channels
         self._batch_succeeded_stems = []
         self.batch_runner.start(DenoiseBatchWorker(paths, paths_root.denoised, params))
         self._update_batch_button_state()
+
+    @staticmethod
+    def _channel_layout_problem(paths) -> str | None:
+        try:
+            expected = read_channel_descriptors(paths[0])
+            mismatch = next(
+                (path for path in paths[1:] if read_channel_descriptors(path) != expected),
+                None,
+            )
+        except Exception as exc:
+            return f"Can't read the selected channel layout: {exc}"
+        if mismatch is not None:
+            return (
+                f"{mismatch.name} has a different channel order from {paths[0].name}. "
+                "Reduce files with one consistent acquisition layout before batching."
+            )
+        return None
 
     def _on_batch_progress(self, progress: PageProgress):
         if progress.active and progress.message:

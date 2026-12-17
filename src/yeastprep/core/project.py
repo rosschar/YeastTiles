@@ -300,9 +300,19 @@ def _denoise_params_from_dict(data: dict, defaults: DenoiseParams) -> DenoisePar
 
 
 def _deconvolve_params_from_dict(data: dict, defaults: DeconvolveParams) -> DeconvolveParams:
+    legacy_psf = data.get("psf_path", defaults.psf_path) or None
+    psf_paths = {
+        int(channel): str(path)
+        for channel, path in data.get("psf_paths", {}).items()
+        if path
+    }
+    if legacy_psf and 1 not in psf_paths:
+        psf_paths[1] = legacy_psf
     return DeconvolveParams(
         enabled=bool(data.get("enabled", defaults.enabled)),
-        psf_path=data.get("psf_path", defaults.psf_path) or None,
+        channels=tuple(int(c) for c in data.get("channels", defaults.channels)),
+        psf_paths=psf_paths,
+        psf_path=legacy_psf,
         zoom=float(data.get("zoom", defaults.zoom)),
         camera_offset=float(data.get("camera_offset", defaults.camera_offset)),
         background=float(data.get("background", defaults.background)),
@@ -429,7 +439,13 @@ def save_project_config(root, config: ProjectConfig):
         },
         "deconvolve_params": {
             "enabled": config.deconvolve_params.enabled,
-            "psf_path": config.deconvolve_params.psf_path or "",
+            "psf_path": config.deconvolve_params.psf_for_channel(1) or "",
+            "channels": list(config.deconvolve_params.channels),
+            "psf_paths": {
+                str(channel): path
+                for channel, path in config.deconvolve_params.psf_paths.items()
+                if path
+            },
             "zoom": config.deconvolve_params.zoom,
             "camera_offset": config.deconvolve_params.camera_offset,
             "background": config.deconvolve_params.background,

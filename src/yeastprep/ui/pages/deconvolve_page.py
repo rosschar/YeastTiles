@@ -1,5 +1,5 @@
 """Deconvolve page: optional Poisson-ML deconvolution
-(`core/deconvolution`) of the target channel only, reading from
+(`core/deconvolution`) of any selected fluorescence channels, reading from
 02_denoised/ if that stage ran, else 01_reduced/, and writing into
 03_deconvolved/. Reads its input/batch-selection through the shared ProjectTreePanel (see
 main_window.py) rather than owning its own folder panel.
@@ -24,7 +24,12 @@ from qtpy.QtWidgets import (
 )
 
 from yeastprep.core import project as project_core
-from yeastprep.core.combined_tiff import load_combined_channels, read_z_count
+from yeastprep.core.combined_tiff import (
+    descriptor_label,
+    load_processed_channels,
+    read_channel_descriptors,
+    read_z_count,
+)
 from yeastprep.core.deconvolve import (
     DeconvolveParams,
     psf_spacing_problem,
@@ -40,12 +45,6 @@ from ..project_tree_panel import ProjectTreePanel
 from ..psf_calculator_panel import PSFCalculatorPanel
 from ..worker import DeconvolveBatchWorker, DeconvolveController, DeconvolvePreviewInput
 from .page_progress import PageProgress
-
-# Deconvolution only ever applies to the target/fluorescence channel --
-# brightfield has no PSF model and is passed through unchanged (see
-# core/deconvolve.py) -- so the preview is labeled explicitly rather than
-# leaving it implicit the way an unlabeled "Before"/"After" would.
-_CHANNEL_LABEL = "Target/fluorescence channel"
 
 # Deconvolve's own valid input choices -- excludes STAGE_DECONVOLVED, that's
 # this stage's own output (see project_core.resolve_deconvolve_source).
@@ -71,6 +70,10 @@ class DeconvolvePage(QWidget):
         self._mode = "live"
         self._last_target = None
         self._output_target = None
+        self._source_channels = {}
+        self._output_channels = {}
+        self._channel_labels = {}
+        self._current_path = None
         self._pixel_size_um = None  # the shown file's, for the PSF spacing check
         self._n_z = None  # the shown file's summed z-slice count, for the background
         self._source_stage = None
@@ -99,8 +102,8 @@ class DeconvolvePage(QWidget):
         self.tabs.addTab(self.psf_calculator_panel, "PSF Calculator")
 
         self.status_label = QLabel(
-            "Deconvolution applies to the target/fluorescence channel only -- "
-            "the brightfield channel has no PSF model and is saved through unchanged."
+            "Assign a wavelength-appropriate PSF to each fluorescence channel. "
+            "Brightfield is saved through unchanged because this fluorescence PSF model does not apply to it."
         )
         outer.addWidget(self.status_label)
 
@@ -178,6 +181,8 @@ class DeconvolvePage(QWidget):
         self.controller.error.connect(self._on_error)
 
         self.params_panel.params_changed.connect(self._on_params_changed)
+        self.params_panel.params_changed.connect(self._update_batch_button_state)
+        self.params_panel.preview_channel_changed.connect(self._on_preview_channel_changed)
         self.params_panel.recompute_requested.connect(self._recompute_now)
         self.params_panel.save_defaults_requested.connect(self._save_project_defaults)
         self.params_panel.reset_defaults_requested.connect(self._reset_project_defaults)
@@ -188,8 +193,32 @@ class DeconvolvePage(QWidget):
         self.batch_runner.finished.connect(self._on_batch_finished)
 
         self.psf_calculator_panel.psf_saved.connect(self.params_panel.set_psf_path)
+        self.psf_calculator_panel.fluorescence_channel.currentIndexChanged.connect(
+            self._on_psf_calculator_channel_changed
+        )
         self.params_panel.params_changed.connect(self._update_psf_target_spacing)
         self.params_panel.params_changed.connect(self._update_background_display)
+
+    def _on_psf_calculator_channel_changed(self, _index):
+        raw_channel = self.psf_calculator_panel.fluorescence_channel.currentData()
+        if raw_channel is None:
+            return
+        try:
+            descriptors = read_channel_descriptors(self._current_path)
+        except Exception:
+            return
+        processed = next(
+            (
+                index
+                for index, descriptor in enumerate(descriptors)
+                if descriptor.source_index == raw_channel.index
+            ),
+            None,
+        )
+        if processed is not None:
+            combo_index = self.params_panel.preview_combo.findData(processed)
+            if combo_index >= 0:
+                self.params_panel.preview_combo.setCurrentIndex(combo_index)
 
     # ------------------------------------------------------------------
     # Input stage: `source_combo`'s override (REDUCED/DENOISED) if one is
@@ -230,6 +259,7 @@ class DeconvolvePage(QWidget):
         self._output_target = None
         self.preview_panel.clear()
         self.preview_source_label.clear_path()
+        self._current_path = None
         self._clear_psf_source()
         self._refresh_source_status()
         self._update_batch_button_state()
@@ -256,6 +286,23 @@ class DeconvolvePage(QWidget):
         self.source_status_label.setText(
             f"Reading from: {_SOURCE_STAGE_LABELS[stage]}  ({n} file{'s' if n != 1 else ''})"
         )
+        self._refresh_available_channels(stage)
+
+    def _refresh_available_channels(self, stage):
+        paths = self.tree_panel.all_paths_for_stage(stage)
+        if not paths:
+            return
+        try:
+            descriptors = read_channel_descriptors(paths[0])
+        except Exception:
+            return
+        labels = {
+            index: descriptor_label(index, descriptor)
+            for index, descriptor in enumerate(descriptors)
+            if descriptor.role != "brightfield" and index != 0
+        }
+        self._channel_labels = labels
+        self.params_panel.set_available_channels(labels)
 
     # ------------------------------------------------------------------
     # File selection -> live preview, or a saved-output inspect
@@ -266,21 +313,23 @@ class DeconvolvePage(QWidget):
         self.controller.invalidate()
         self._clear_psf_source()
         self.preview_source_label.set_path(path)
+        self._current_path = path
         if mode == "saved":
             self._load_saved_output(path)
             return
 
         try:
-            _brightfield, target = load_combined_channels(path)
+            channels = load_processed_channels(path)
+            descriptors = read_channel_descriptors(path)
         except Exception as exc:
             self.status_label.setText(f"Failed to load {path}: {exc}")
             return
         self._mode = "live"
-        self._last_target = target
+        self._set_channels(channels, descriptors)
         self._set_pixel_size(path)
         self._source_generation += 1
 
-        self.preview_panel.set_data(target, None, _CHANNEL_LABEL)
+        self._render_saved_preview()
 
         if self.params_panel.is_auto_recompute():
             self.controller.schedule(
@@ -301,18 +350,18 @@ class DeconvolvePage(QWidget):
         )
         source_path = source_dir / f"{Path(path).stem}.tiff" if source_dir is not None else None
         try:
-            _out_brightfield, out_target = load_combined_channels(path)
+            output_channels = load_processed_channels(path)
+            descriptors = read_channel_descriptors(path)
             if source_path is not None and source_path.exists():
-                _src_brightfield, src_target = load_combined_channels(source_path)
+                source_channels = load_processed_channels(source_path)
             else:
-                src_target = out_target
+                source_channels = output_channels
         except Exception as exc:
             self.status_label.setText(f"Failed to load {path}: {exc}")
             return
 
         self._mode = "saved"
-        self._last_target = src_target
-        self._output_target = out_target
+        self._set_channels(source_channels, descriptors, output_channels)
         self._set_pixel_size(path)
         self._source_generation += 1
         self._render_saved_preview()
@@ -357,10 +406,42 @@ class DeconvolvePage(QWidget):
         )
 
     def _preview_input(self) -> DeconvolvePreviewInput:
-        return DeconvolvePreviewInput(self._last_target, self._pixel_size_um, self._n_z)
+        return DeconvolvePreviewInput(
+            self._last_target,
+            self._pixel_size_um,
+            self._n_z,
+            channel=self.params_panel.preview_channel(),
+        )
 
     def _render_saved_preview(self):
-        self.preview_panel.set_data(self._last_target, self._output_target, _CHANNEL_LABEL)
+        channel = self.params_panel.preview_channel()
+        label = self._channel_labels.get(channel, "Fluorescence channel")
+        self.preview_panel.set_data(self._last_target, self._output_target, label)
+
+    def _set_channels(self, source_channels, descriptors, output_channels=None):
+        self._source_channels = dict(enumerate(source_channels))
+        self._output_channels = (
+            {} if output_channels is None else dict(enumerate(output_channels))
+        )
+        labels = {
+            index: descriptor_label(index, descriptor)
+            for index, descriptor in enumerate(descriptors)
+            if descriptor.role != "brightfield" and index != 0
+        }
+        self._channel_labels = labels
+        self.params_panel.set_available_channels(labels)
+        self._sync_preview_channel()
+
+    def _sync_preview_channel(self):
+        channel = self.params_panel.preview_channel()
+        self._last_target = self._source_channels.get(channel)
+        self._output_target = self._output_channels.get(channel)
+
+    def _on_preview_channel_changed(self, _channel: int):
+        self.controller.invalidate()
+        self._sync_preview_channel()
+        self._source_generation += 1
+        self._render_saved_preview()
 
     def _on_params_changed(self, params: DeconvolveParams):
         if self._last_target is None:
@@ -383,7 +464,12 @@ class DeconvolvePage(QWidget):
     def _on_result_ready(self, result):
         if result.request_id != self.controller.latest_request_id():
             return  # superseded by a newer request already queued
-        self.preview_panel.set_data(result.target_before, result.target_after, _CHANNEL_LABEL)
+        channel = self.params_panel.preview_channel()
+        self.preview_panel.set_data(
+            result.target_before,
+            result.target_after,
+            self._channel_labels.get(channel, "Fluorescence channel"),
+        )
 
     def _on_error(self, message: str):
         self.status_label.setText(f"Deconvolve error: {message}")
@@ -419,7 +505,9 @@ class DeconvolvePage(QWidget):
             self.tree_panel.checked_paths_for_stage(input_stage) if input_stage else []
         )
         running = self.batch_runner.is_running()
-        self.deconvolve_btn.setEnabled(bool(checked) and not running)
+        params = self.params_panel.params()
+        ready = bool(params.channels) if params.enabled else True
+        self.deconvolve_btn.setEnabled(bool(checked) and ready and not running)
         if running:
             self.deconvolve_btn.setToolTip("A batch is already running -- see the progress bar.")
         elif paths_root is None:
@@ -430,6 +518,8 @@ class DeconvolvePage(QWidget):
             )
         elif not checked:
             self.deconvolve_btn.setToolTip("Check at least one file in the tree to deconvolve.")
+        elif params.enabled and not params.channels:
+            self.deconvolve_btn.setToolTip("Check at least one fluorescence channel.")
         else:
             self.deconvolve_btn.setToolTip("")
 
@@ -443,6 +533,10 @@ class DeconvolvePage(QWidget):
             return
 
         params = self.params_panel.params()
+        layout_problem = self._channel_layout_problem(paths)
+        if layout_problem:
+            QMessageBox.warning(self, "yeastprep", layout_problem)
+            return
         problem = self._psf_spacing_problem_for(paths, params)
         if problem:
             QMessageBox.warning(self, "yeastprep", problem)
@@ -455,23 +549,44 @@ class DeconvolvePage(QWidget):
         self._update_batch_button_state()
 
     @staticmethod
+    def _channel_layout_problem(paths) -> str | None:
+        try:
+            expected = read_channel_descriptors(paths[0])
+            mismatch = next(
+                (path for path in paths[1:] if read_channel_descriptors(path) != expected),
+                None,
+            )
+        except Exception as exc:
+            return f"Can't read the selected channel layout: {exc}"
+        if mismatch is not None:
+            return (
+                f"{mismatch.name} has a different channel order from {paths[0].name}. "
+                "Use one consistent acquisition layout per batch."
+            )
+        return None
+
+    @staticmethod
     def _psf_spacing_problem_for(paths, params: DeconvolveParams) -> str | None:
         """Check the PSF against every checked file's pixel size up front
         (tags only, cheap), rather than letting each file fail in turn."""
-        if not (params.enabled and params.psf_path):
+        if not params.enabled:
             return None
-        try:
-            psf_pixel = read_pixel_size_um(params.psf_path)
-        except Exception as exc:
-            return f"Can't read the PSF file: {exc}"
-        for path in paths:
+        for channel in params.channels:
+            psf_path = params.psf_for_channel(channel)
+            if not psf_path:
+                return f"Assign a PSF file to channel {channel} before running the batch."
             try:
-                image_pixel = read_pixel_size_um(path)
-            except Exception:
-                continue  # unreadable files fail on their own in the batch
-            problem = psf_spacing_problem(psf_pixel, image_pixel, params.zoom)
-            if problem:
-                return f"{path.name}: {problem}"
+                psf_pixel = read_pixel_size_um(psf_path)
+            except Exception as exc:
+                return f"Can't read the PSF for channel {channel}: {exc}"
+            for path in paths:
+                try:
+                    image_pixel = read_pixel_size_um(path)
+                except Exception:
+                    continue  # unreadable files fail on their own in the batch
+                problem = psf_spacing_problem(psf_pixel, image_pixel, params.zoom)
+                if problem:
+                    return f"Channel {channel}, {path.name}: {problem}"
         return None
 
     def _on_batch_progress(self, progress: PageProgress):

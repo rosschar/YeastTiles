@@ -1,15 +1,20 @@
-"""Shared I/O for the combined-channel 2D tiff every 2D-image stage folder
-(01_reduced/, 02_denoised/, 03_deconvolved/) holds one of per FOV: channel 0
-= flattened brightfield, channel 1 = sum-projected target, per design.md's
-"one file per FOV instead of two parallel folders" convention.
+"""Shared I/O for the processed-channel 2D TIFF held by every image stage.
+
+Channel 0 is the flattened brightfield plane and channel 1 is the selected
+target projection, preserving the original two-channel contract. Additional
+fluorescence projections follow. Embedded channel metadata records the source
+acquisition index, display name, wavelength, and role so later stages can
+address every channel without guessing.
 
 Pulled out of core/pipeline.py (which produces these files) since
 core/denoise.py, core/deconvolve.py and core/tiles.py all need to read them
 back too, and none of those are really "about" the flatten stage.
 """
 
+import json
 import os
 import tempfile
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
@@ -17,10 +22,49 @@ import tifffile
 
 # Channel order within the combined 2D output tiff -- the one place this
 # convention is defined. Segmentation (core/segmentation.py) only ever
-# reads BRIGHTFIELD_CHANNEL; core/tiles.py and the denoise/deconvolve
-# stages read both.
+# reads BRIGHTFIELD_CHANNEL; denoise/deconvolve can read every plane, while
+# legacy tile/model paths still treat channels 0 and 1 as brightfield/target.
 BRIGHTFIELD_CHANNEL = 0
 TARGET_CHANNEL = 1
+
+# Stored as JSON because ImageJ metadata supports scalar strings reliably but
+# not a nested list of dictionaries. Files written before multichannel support
+# have no key and are interpreted as the legacy brightfield/target pair.
+CHANNELS_KEY = "yeastprep_channels"
+
+
+@dataclass(frozen=True)
+class ChannelDescriptor:
+    """Meaning of one plane in a processed TIFF's C axis."""
+
+    source_index: int | None
+    name: str
+    role: str = "fluorescence"  # brightfield, target, or fluorescence
+    emission_nm: float | None = None
+
+
+def default_channel_descriptors(n_channels: int) -> tuple[ChannelDescriptor, ...]:
+    """Best-effort descriptors for legacy files without embedded metadata."""
+    descriptors = []
+    for index in range(n_channels):
+        if index == BRIGHTFIELD_CHANNEL:
+            descriptors.append(ChannelDescriptor(None, "Brightfield", "brightfield"))
+        elif index == TARGET_CHANNEL:
+            descriptors.append(ChannelDescriptor(None, "Target/fluorescence", "target"))
+        else:
+            descriptors.append(ChannelDescriptor(None, f"Fluorescence {index}", "fluorescence"))
+    return tuple(descriptors)
+
+
+def descriptor_label(index: int, descriptor: ChannelDescriptor) -> str:
+    """Human-readable processed-channel label used by both processing pages."""
+    role = "brightfield" if descriptor.role == "brightfield" else descriptor.name
+    source = (
+        ""
+        if descriptor.source_index is None
+        else f"; acquisition channel {descriptor.source_index + 1}"
+    )
+    return f"Channel {index} ({role}{source})"
 
 
 def combine_channels(brightfield: np.ndarray, target: np.ndarray) -> np.ndarray:
@@ -41,6 +85,18 @@ def combine_channels(brightfield: np.ndarray, target: np.ndarray) -> np.ndarray:
     return np.stack([brightfield, target], axis=0)
 
 
+def combine_processed_channels(channels) -> np.ndarray:
+    """Stack any number of equally-sized processed 2D planes."""
+    arrays = [np.asarray(channel) for channel in channels]
+    if len(arrays) < 2:
+        raise ValueError("a processed TIFF requires brightfield and at least one fluorescence channel")
+    if any(array.ndim != 2 for array in arrays):
+        raise ValueError("every processed channel must be a 2D image")
+    if any(array.shape != arrays[0].shape for array in arrays[1:]):
+        raise ValueError("all processed channels must have the same shape")
+    return np.stack(arrays, axis=0)
+
+
 def _brightfield_as_uint16(brightfield: np.ndarray) -> np.ndarray:
     """Undo `combine_channels`' float32 upcast of the brightfield channel
     in a file whose target channel is float -- brightfield is integer
@@ -56,6 +112,45 @@ def load_brightfield_channel(path) -> np.ndarray:
     tiff -- the common case: segmentation and every current display panel
     only ever need this one channel, never the target/DAPI one."""
     return _brightfield_as_uint16(tifffile.imread(path)[BRIGHTFIELD_CHANNEL])
+
+
+def _descriptors_from_metadata(metadata, n_channels: int) -> tuple[ChannelDescriptor, ...]:
+    raw = (metadata or {}).get(CHANNELS_KEY)
+    if not raw:
+        return default_channel_descriptors(n_channels)
+    try:
+        values = json.loads(raw)
+        descriptors = tuple(
+            ChannelDescriptor(
+                source_index=(
+                    None if value.get("source_index") is None else int(value["source_index"])
+                ),
+                name=str(value.get("name") or f"Channel {index}"),
+                role=str(value.get("role") or "fluorescence"),
+                emission_nm=(
+                    None if value.get("emission_nm") is None else float(value["emission_nm"])
+                ),
+            )
+            for index, value in enumerate(values)
+        )
+    except (TypeError, ValueError, KeyError, json.JSONDecodeError):
+        return default_channel_descriptors(n_channels)
+    return descriptors if len(descriptors) == n_channels else default_channel_descriptors(n_channels)
+
+
+def read_channel_descriptors(path) -> tuple[ChannelDescriptor, ...]:
+    """Read channel identities without loading image pixels."""
+    with tifffile.TiffFile(path) as tf:
+        shape = tf.series[0].shape
+        n_channels = int(shape[-3]) if len(shape) >= 3 else 1
+        return _descriptors_from_metadata(tf.imagej_metadata, n_channels)
+
+
+def read_channel_count(path) -> int:
+    """Return the number of processed planes without loading image pixels."""
+    with tifffile.TiffFile(path) as tf:
+        shape = tf.series[0].shape
+    return int(shape[-3]) if len(shape) >= 3 else 1
 
 
 # Brightfield-only companion tiffs (see `write_brightfield_tiff`) live in
@@ -81,8 +176,8 @@ def write_brightfield_tiff(path) -> Path:
     """Write (if missing or stale) the single-channel brightfield-only tiff
     the real Cellpose GUI operates on. Cellpose 4's SAM model removed
     channel selection (no more chan/chan2), so anything that opens the
-    2-channel combined tiff directly -- interactive correction, or
-    File > Train -- ends up segmenting/training on the target channel too.
+    multichannel processed TIFF directly -- interactive correction, or
+    File > Train -- ends up segmenting/training on fluorescence too.
     Written straight from the existing brightfield channel, no bit-depth
     change."""
     path = Path(path)
@@ -104,15 +199,21 @@ def write_brightfield_tiff(path) -> Path:
 
 
 def load_combined_channels(path) -> tuple[np.ndarray, np.ndarray]:
-    """Read both channels back out of a combined-channel tiff -- needed by
-    tile export and the denoise/deconvolve stages, unlike
-    `load_brightfield_channel`."""
+    """Compatibility reader for the standard brightfield/target pair."""
     arr = tifffile.imread(path)
     return _brightfield_as_uint16(arr[BRIGHTFIELD_CHANNEL]), arr[TARGET_CHANNEL]
 
 
-# ImageJ-metadata key for how many raw z-slices were summed into the target
-# channel. The target is a raw sum (core/pipeline.py's `sum_project`), so
+def load_processed_channels(path) -> tuple[np.ndarray, ...]:
+    """Read every processed plane, restoring brightfield to uint16."""
+    arr = np.asarray(tifffile.imread(path))
+    if arr.ndim != 3 or arr.shape[0] < 2:
+        raise ValueError(f"expected a CYX processed TIFF with at least 2 channels, got {arr.shape}")
+    return (_brightfield_as_uint16(arr[0]), *(arr[index] for index in range(1, arr.shape[0])))
+
+
+# ImageJ-metadata key for how many raw z-slices were summed into fluorescence
+# channels. Each fluorescence plane is a raw sum, so
 # its camera-offset pedestal is offset x this count -- what deconvolution
 # needs as its background (core/deconvolve.py's `effective_background`).
 Z_COUNT_KEY = "nz"
@@ -121,15 +222,39 @@ Z_COUNT_KEY = "nz"
 def write_combined_tiff(
     path, brightfield: np.ndarray, target: np.ndarray, scale, n_z: int | None = None
 ) -> None:
-    """Write a combined-channel tiff -- the same ImageJ layout pyvistra's
-    `save_tiff` writes (which has no way to pass `n_z` along), plus
+    """Write a legacy brightfield/target pair through the generic writer.
+
+    Uses the same ImageJ layout pyvistra's `save_tiff` writes (which has no
+    way to pass `n_z` along), plus
     `Z_COUNT_KEY` when `n_z` is known. Every 2D stage writes through this
     and carries the count forward from its source (`read_z_count`)."""
+    write_processed_tiff(
+        path,
+        (brightfield, target),
+        scale,
+        n_z=n_z,
+        descriptors=default_channel_descriptors(2),
+    )
+
+
+def write_processed_tiff(
+    path,
+    channels,
+    scale,
+    *,
+    n_z: int | None = None,
+    descriptors: tuple[ChannelDescriptor, ...] | list[ChannelDescriptor] | None = None,
+) -> None:
+    """Write an arbitrary processed-channel stack with identity metadata."""
     dz, dy, dx = scale
-    combined = combine_channels(brightfield, target)
+    combined = combine_processed_channels(channels)
+    descriptors = tuple(descriptors or default_channel_descriptors(len(combined)))
+    if len(descriptors) != len(combined):
+        raise ValueError("channel descriptor count does not match image channel count")
     metadata = {"axes": "TZCYX", "spacing": dz, "unit": "um"}
     if n_z is not None:
         metadata[Z_COUNT_KEY] = int(n_z)
+    metadata[CHANNELS_KEY] = json.dumps([asdict(descriptor) for descriptor in descriptors])
     tifffile.imwrite(
         path,
         combined[np.newaxis, np.newaxis],
@@ -161,3 +286,22 @@ def read_combined_tiff(path) -> tuple[np.ndarray, np.ndarray, tuple[float, float
         dx = xres[1] / xres[0] if xres[0] else 1.0
         dy = yres[1] / yres[0] if yres[0] else 1.0
     return _brightfield_as_uint16(arr[BRIGHTFIELD_CHANNEL]), arr[TARGET_CHANNEL], (dz, dy, dx)
+
+
+def read_processed_tiff(
+    path,
+) -> tuple[tuple[np.ndarray, ...], tuple[float, float, float], tuple[ChannelDescriptor, ...]]:
+    """Read every plane, pixel scale, and channel descriptor from a stage TIFF."""
+    with tifffile.TiffFile(path) as tf:
+        arr = np.asarray(tf.asarray())
+        page = tf.pages[0]
+        metadata = tf.imagej_metadata or {}
+        dz = metadata.get("spacing", 1.0)
+        xres = page.tags["XResolution"].value
+        yres = page.tags["YResolution"].value
+        dx = xres[1] / xres[0] if xres[0] else 1.0
+        dy = yres[1] / yres[0] if yres[0] else 1.0
+    if arr.ndim != 3 or arr.shape[0] < 2:
+        raise ValueError(f"expected a CYX processed TIFF with at least 2 channels, got {arr.shape}")
+    channels = (_brightfield_as_uint16(arr[0]), *(arr[index] for index in range(1, arr.shape[0])))
+    return channels, (dz, dy, dx), _descriptors_from_metadata(metadata, arr.shape[0])

@@ -1,5 +1,5 @@
-"""Denoise driver: an optional self-supervised pass over a combined-channel
-tiff, writing into 02_denoised/.
+"""Denoise driver: an optional self-supervised pass over any processed
+TIFF channels, writing the full stack into 02_denoised/.
 
 Each channel of each image gets its own small network, fitted to that image
 alone and then discarded -- no training data, no checkpoints. The method is
@@ -34,9 +34,9 @@ from tileclass.classifiers.device import select_device
 from .combined_tiff import (
     BRIGHTFIELD_CHANNEL,
     TARGET_CHANNEL,
-    read_combined_tiff,
+    read_processed_tiff,
     read_z_count,
-    write_combined_tiff,
+    write_processed_tiff,
 )
 
 CROP = 256  # training crop side, px
@@ -183,8 +183,8 @@ class DenoiseProcessResult:
 def denoise_and_save(
     path: Path, outdir: Path, params: DenoiseParams = DenoiseParams()
 ) -> DenoiseProcessResult:
-    """Denoise `params.channels` of one combined-channel tiff and write the
-    result (same 2-channel layout) into `outdir` (02_denoised/). A channel
+    """Denoise selected planes of one processed TIFF and write the full
+    multichannel result into `outdir` (02_denoised/). A channel
     not being denoised this run is carried over from that file's existing
     output if there is one, else from the source -- so denoising one channel
     after the other doesn't lose either result. Catches any exception so a
@@ -198,20 +198,35 @@ def denoise_and_save(
         outdir.mkdir(parents=True, exist_ok=True)
         output_path = outdir / f"{path.stem}.tiff"
 
-        brightfield, target, scale = read_combined_tiff(path)
+        source_channels, scale, descriptors = read_processed_tiff(path)
         if output_path.exists():
-            existing_brightfield, existing_target, _ = read_combined_tiff(output_path)
+            existing_channels, _existing_scale, existing_descriptors = read_processed_tiff(
+                output_path
+            )
+            if len(existing_channels) != len(source_channels) or existing_descriptors != descriptors:
+                raise ValueError(
+                    "existing denoised output has a different channel layout; move it aside "
+                    "or rerun into a clean project before changing Data Reduction channels"
+                )
         else:
-            existing_brightfield, existing_target = brightfield, target
+            existing_channels = source_channels
 
-        brightfield = (
-            run_denoise(brightfield, params)
-            if BRIGHTFIELD_CHANNEL in params.channels
-            else existing_brightfield
+        invalid = [channel for channel in params.channels if not 0 <= channel < len(source_channels)]
+        if invalid:
+            raise ValueError(f"selected denoise channels are out of range: {invalid}")
+        selected = set(params.channels)
+        output_channels = tuple(
+            run_denoise(source, params) if index in selected else existing_channels[index]
+            for index, source in enumerate(source_channels)
         )
-        target = run_denoise(target, params) if TARGET_CHANNEL in params.channels else existing_target
 
-        write_combined_tiff(output_path, brightfield, target, scale, n_z=read_z_count(path))
+        write_processed_tiff(
+            output_path,
+            output_channels,
+            scale,
+            n_z=read_z_count(path),
+            descriptors=descriptors,
+        )
         return DenoiseProcessResult(path=path, success=True, output_path=output_path)
     except Exception as exc:
         return DenoiseProcessResult(path=path, success=False, error=str(exc))

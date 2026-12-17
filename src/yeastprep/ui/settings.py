@@ -5,6 +5,8 @@ see data/annotations.py), but QSettings is the standard Qt mechanism for
 this kind of app-global, not-folder-scoped state.
 """
 
+import json
+
 from qtpy.QtCore import QByteArray, QSettings
 
 from yeastprep.core.channels import ChannelSelection
@@ -168,9 +170,24 @@ def get_default_deconvolve_params() -> DeconvolveParams:
     s = _settings()
     s.beginGroup("default_deconvolve_params")
     defaults = DeconvolveParams()
+    legacy_psf = s.value("psf_path", defaults.psf_path) or None
+    try:
+        psf_paths = {
+            int(channel): str(path)
+            for channel, path in json.loads(s.value("psf_paths", "{}") or "{}").items()
+            if path
+        }
+    except (TypeError, ValueError, json.JSONDecodeError):
+        psf_paths = {}
+    if legacy_psf and 1 not in psf_paths:
+        psf_paths[1] = legacy_psf
     params = DeconvolveParams(
         enabled=_as_bool(s.value("enabled", defaults.enabled)),
-        psf_path=s.value("psf_path", defaults.psf_path) or None,
+        channels=tuple(
+            int(c) for c in _as_list(s.value("channels", list(defaults.channels)))
+        ),
+        psf_paths=psf_paths,
+        psf_path=legacy_psf,
         zoom=float(s.value("zoom", defaults.zoom)),
         camera_offset=float(s.value("camera_offset", defaults.camera_offset)),
         background=float(s.value("background", defaults.background)),
@@ -184,7 +201,9 @@ def set_default_deconvolve_params(params: DeconvolveParams):
     s = _settings()
     s.beginGroup("default_deconvolve_params")
     s.setValue("enabled", params.enabled)
-    s.setValue("psf_path", params.psf_path or "")
+    s.setValue("channels", [str(c) for c in params.channels])
+    s.setValue("psf_paths", json.dumps(params.psf_paths))
+    s.setValue("psf_path", params.psf_for_channel(1) or "")
     s.setValue("zoom", params.zoom)
     s.setValue("camera_offset", params.camera_offset)
     s.setValue("background", params.background)

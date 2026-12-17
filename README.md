@@ -116,7 +116,7 @@ the raw files:
 ```
 <project>/
   <stem>.ims / .czi / .nd2   raw 3D stacks (untouched by yeastprep)
-  01_reduced/       <stem>.tiff   2-channel 2D: [brightfield, target]
+  01_reduced/       <stem>.tiff   multichannel 2D: [brightfield, target, other fluorescence...]
   02_denoised/      <stem>.tiff   optional
   03_deconvolved/   <stem>.tiff   optional
   05_tiles/         <fov>.tiles (packed cell crops) + tile_index.csv
@@ -128,16 +128,19 @@ the raw files:
 Pipeline, in order (see [design.md](design.md) for the full rationale):
 
 1. **Raw -> Reduced (01_reduced)**: the brightfield channel is flattened to
-   its best-focus 2D plane; a target/fluorescence channel is sum-projected.
-   Both are saved as one 2-channel tiff per field of view -- this is the
+   its best-focus 2D plane; every fluorescence channel is sum-projected.
+   The selected target remains channel 1 and the other fluorescence channels
+   follow it. All are saved as one multichannel TIFF per field of view -- this is the
    step that collapses the large raw footprint down to something small
    enough to work with directly.
-2. **Denoise (02_denoised)** -- optional. Each channel of each image is
+2. **Denoise (02_denoised)** -- optional. Any or all channels of each image are
    denoised by a small network fitted to that image alone (self-supervised,
    Noise2Self-style; about 30 s per channel on an Apple M5) -- nothing to
    train beforehand and no checkpoints. See `core/denoise.py`.
 3. **Deconvolve (03_deconvolved)** -- optional, Poisson-ML deconvolution of
-   the target channel only (brightfield has no PSF model). Reads from
+   any selected fluorescence channels. Each channel must be assigned its own
+   wavelength-appropriate PSF; brightfield is passed through because the
+   fluorescence PSF model does not apply to transmitted-light contrast. Reads from
    02_denoised if that ran, else 01_reduced.
    Open a field on the **Deconvolve** tab, then click **Fill from image
    metadata** in the **PSF Calculator**. The calculator matches the field
@@ -147,8 +150,16 @@ Pipeline, in order (see [design.md](design.md) for the full rationale):
    metadata text file can supply objective settings and the acquired Z span.
    Confirm the sample RI and enter any missing values. The calculator's
    numerical axial spacing and grid settings can still be set independently.
-   Selecting a fluorescence channel here configures the PSF. Deconvolution
-   uses that PSF on the project's existing target channel.
+   Selecting a fluorescence channel in the calculator also selects the matching
+   processed channel. Saving the PSF assigns it to that channel. Repeat for each
+   fluorescence channel you want to deconvolve, then run the batch once.
+
+Reduced TIFFs created by older versions still contain only brightfield and
+the original target, so the processing pages can only list those two planes.
+Re-run Data Reduction from the raw acquisition to create multichannel reduced
+TIFFs before processing additional channels. Use a separate project copy when
+comparing against an existing analyzed project so masks and annotations remain
+associated with their original images.
 4. **Segment**: Cellpose masks each cell in the brightfield channel of
    whichever 2D stage is currently the "source" (see below) -- masks are
    cellpose's own `_seg.npy` sidecars, kept in a `.cellpose_bf/` subfolder
@@ -208,7 +219,7 @@ To run just the first stage (Raw -> Reduced) without the GUI:
 uv run yeastprep-batch <input_folder> <output_folder> [--pattern "*.ims"] [options]
 ```
 
-It flattens every matching raw stack into a 2-channel tiff in
+It flattens every matching raw stack into a multichannel TIFF in
 `<output_folder>`, skipping (and reporting) files that fail rather than
 aborting the run. `--help` lists the options (tiling, focus prominence,
 channel numbers).
@@ -249,7 +260,7 @@ swatches to set each plane's color.
 
 ### Two markers and original Z slices
 
-In **Tile Generation**, turn on **Add two raw marker projections** and
+In **Tile Generation**, turn on **Add two marker projections** and
 choose the green and magenta acquisition channels. Channel numbers start
 at 1. Export from your existing brightfield segmentation. The two
 sum projections are saved separately, cropped to the same cell window as
@@ -257,6 +268,10 @@ the standard tile. In **View → Colors**, toggle either marker, brightfield,
 the original target, and the mask to make the composite you need. The
 existing checkpoint continues to use its original brightfield and target
 inputs.
+
+For newly reduced projects, marker tiles use the matching channel from the
+current processed stage, including its denoising and deconvolution. Older
+two-channel projects fall back to projecting the marker from the raw stack.
 
 To inspect features that are hard to see in a projection, right-click a tile,
 choose **View Full Size**, then **Inspect Original Z Stack**. Use the Z slider and

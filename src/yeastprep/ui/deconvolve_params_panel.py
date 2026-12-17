@@ -1,11 +1,11 @@
-"""Deconvolve parameter controls: target-channel-only PSF + solver
-settings."""
+"""Multichannel deconvolution controls: channel-specific PSFs and solver settings."""
 
 from pathlib import Path
 
 from qtpy.QtCore import Signal
 from qtpy.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -24,6 +24,7 @@ from yeastprep.core.deconvolve import DeconvolveParams, effective_background
 
 class DeconvolveParamsPanel(QWidget):
     params_changed = Signal(object)  # DeconvolveParams
+    preview_channel_changed = Signal(int)
     recompute_requested = Signal()
     save_defaults_requested = Signal()
     reset_defaults_requested = Signal()
@@ -31,6 +32,9 @@ class DeconvolveParamsPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._emitting = False
+        self._requested_channels = set(DeconvolveParams().channels)
+        self._psf_paths = {}
+        self._current_channel = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
@@ -40,13 +44,21 @@ class DeconvolveParamsPanel(QWidget):
         layout.addStretch(1)
 
     def _build_group(self) -> QGroupBox:
-        group = QGroupBox("Deconvolve (target/fluorescence channel only)")
+        group = QGroupBox("Deconvolve fluorescence channels")
         form = QFormLayout(group)
         defaults = DeconvolveParams()
 
         self.enabled = QCheckBox("Enable deconvolution")
         self.enabled.stateChanged.connect(self._emit_params)
         form.addRow(self.enabled)
+
+        self.channel_checks = {}
+        self.channels_layout = QVBoxLayout()
+        form.addRow("Batch channels", self.channels_layout)
+
+        self.preview_combo = QComboBox()
+        self.preview_combo.currentIndexChanged.connect(self._on_preview_channel_changed)
+        form.addRow("Preview / PSF channel", self.preview_combo)
 
         psf_row = QHBoxLayout()
         self.psf_path_edit = QLineEdit()
@@ -100,6 +112,8 @@ class DeconvolveParamsPanel(QWidget):
         self.auto_recompute.setChecked(False)
         form.addRow(self.auto_recompute)
 
+        self.set_available_channels({1: "Channel 1 (target/fluorescence)"})
+
         return group
 
     def _build_actions_row(self) -> QVBoxLayout:
@@ -126,9 +140,14 @@ class DeconvolveParamsPanel(QWidget):
     # Public API
 
     def params(self) -> DeconvolveParams:
+        self._store_current_psf()
         return DeconvolveParams(
             enabled=self.enabled.isChecked(),
-            psf_path=self.psf_path_edit.text().strip() or None,
+            channels=tuple(
+                channel for channel, check in self.channel_checks.items() if check.isChecked()
+            ),
+            psf_paths=dict(self._psf_paths),
+            psf_path=self._psf_paths.get(1),
             zoom=self.zoom.value(),
             camera_offset=self.camera_offset.value(),
             background=self.background.value(),
@@ -137,13 +156,67 @@ class DeconvolveParamsPanel(QWidget):
 
     def set_params(self, params: DeconvolveParams):
         self._emitting = True
+        self._requested_channels = set(params.channels)
+        self._psf_paths = {int(channel): path for channel, path in params.psf_paths.items() if path}
+        if params.psf_path and 1 not in self._psf_paths:
+            self._psf_paths[1] = params.psf_path
         self.enabled.setChecked(params.enabled)
-        self.psf_path_edit.setText(params.psf_path or "")
+        for channel, check in self.channel_checks.items():
+            check.setChecked(channel in self._requested_channels)
+        self.psf_path_edit.setText(self._psf_paths.get(self.preview_channel(), ""))
         self.zoom.setValue(params.zoom)
         self.camera_offset.setValue(params.camera_offset)
         self.background.setValue(params.background)
         self.num_iter.setValue(params.num_iter)
         self._emitting = False
+
+    def set_available_channels(self, labels: dict[int, str]):
+        """Show every fluorescence plane available in the selected TIFF."""
+        old_available = set(self.channel_checks)
+        old_selected = set(self._requested_channels)
+        while self.channels_layout.count():
+            item = self.channels_layout.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+        self.channel_checks = {}
+        for channel, label in labels.items():
+            check = QCheckBox(label)
+            check.setChecked(channel in old_selected or not old_available)
+            check.toggled.connect(self._emit_params)
+            self.channel_checks[channel] = check
+            self.channels_layout.addWidget(check)
+
+        current = self.preview_channel()
+        self.preview_combo.blockSignals(True)
+        self.preview_combo.clear()
+        for channel, label in labels.items():
+            self.preview_combo.addItem(label, channel)
+        index = self.preview_combo.findData(current)
+        self.preview_combo.setCurrentIndex(index if index >= 0 else 0)
+        self.preview_combo.blockSignals(False)
+        self._current_channel = self.preview_channel()
+        self.psf_path_edit.setText(self._psf_paths.get(self._current_channel, ""))
+        self._emit_params()
+
+    def preview_channel(self) -> int | None:
+        return self.preview_combo.currentData()
+
+    def _store_current_psf(self):
+        if self._current_channel is None:
+            return
+        path = self.psf_path_edit.text().strip()
+        if path:
+            self._psf_paths[self._current_channel] = path
+        else:
+            self._psf_paths.pop(self._current_channel, None)
+
+    def _on_preview_channel_changed(self, _index):
+        self._store_current_psf()
+        self._current_channel = self.preview_channel()
+        self.psf_path_edit.setText(self._psf_paths.get(self._current_channel, ""))
+        if self._current_channel is not None:
+            self.preview_channel_changed.emit(self._current_channel)
+        self._emit_params()
 
     def show_background(self, n_z: int | None):
         """Show the solver background the current settings give a file
@@ -169,6 +242,8 @@ class DeconvolveParamsPanel(QWidget):
         freshly computed PSF is immediately usable here without a manual
         Browse step."""
         self.psf_path_edit.setText(path)
+        if self.preview_channel() is not None:
+            self._psf_paths[self.preview_channel()] = path
         self._emit_params()
 
     # ------------------------------------------------------------------
@@ -180,9 +255,14 @@ class DeconvolveParamsPanel(QWidget):
         )
         if path:
             self.psf_path_edit.setText(path)
+            if self.preview_channel() is not None:
+                self._psf_paths[self.preview_channel()] = path
             self._emit_params()
 
     def _emit_params(self, _value=None):
         if self._emitting:
             return
+        self._requested_channels = {
+            channel for channel, check in self.channel_checks.items() if check.isChecked()
+        }
         self.params_changed.emit(self.params())
