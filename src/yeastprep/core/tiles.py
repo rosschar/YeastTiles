@@ -24,6 +24,7 @@ import scipy.ndimage as ndi
 from tileclass.data.annotations import TileAnnotations
 from tileclass.source_stack import axis_slices, open_source_stack
 from tileclass.tile_container import TileContainer, write_container
+from tileclass.tiff_source import file_identity
 
 from .combined_tiff import read_direct_input, read_processed_tiff
 from .fs_status import dir_has_files
@@ -207,6 +208,10 @@ def export_tiles(
         ]
         tile_descriptors.extend(asdict(descriptor) for descriptor in descriptors[2:])
         metadata = {"field_shape": list(masks.shape), "acquisition_channels": tile_descriptors}
+        metadata["source_view"] = {
+            "stage": path.parent.name, **file_identity(path),
+            "channels": [asdict(descriptor) for descriptor in descriptors],
+        }
         direct_input = read_direct_input(path)
         if container_path.exists():
             previous_source = TileContainer(container_path).metadata.get("direct_input")

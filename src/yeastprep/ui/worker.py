@@ -24,6 +24,7 @@ from tileclass.training.vicreg import VICRegParams, pretrain_vicreg
 
 from yeastprep.core.channels import ChannelSelection
 from yeastprep.core.classify import classify_pool
+from yeastprep.core.combined_tiff import read_direct_input
 from yeastprep.core.deconvolve import (
     DeconvolveParams,
     DeconvolveProcessResult,
@@ -37,6 +38,8 @@ from yeastprep.core.denoise import (
     run_denoise,
 )
 from yeastprep.core.direct_input import DirectInputParams, prepare_direct_input
+from tileclass.tiff_source import VOLUME_FOLDER
+from yeastprep.core.volume_processing import VolumeParams, prepare_volume
 from yeastprep.core.focus import (
     compute_tile_variance_stack,
     fit_focal_indices_to_poly2d,
@@ -432,12 +435,14 @@ class SegmentationBatchWorker(BatchWorker):
     def __init__(
         self, paths: list[Path], params: SegmentationParams, *,
         direct_folder: Path | None = None, direct_params: DirectInputParams = DirectInputParams(),
+        volume_params: VolumeParams | None = None,
     ):
         super().__init__(paths)
         self._params = params
         self._model = None
         self._direct_folder = direct_folder
         self._direct_params = direct_params
+        self._volume_params = volume_params
 
     def _setup(self):
         self._model = get_model(self._params.model_path)
@@ -446,7 +451,25 @@ class SegmentationBatchWorker(BatchWorker):
         if self._direct_folder is None:
             return segment_and_save(path, self._model, self._params)
         try:
-            view = prepare_direct_input(path, self._direct_folder, self._direct_params)
+            volume = None
+            if self._volume_params is not None:
+                view_path = self._direct_folder / f"{path.stem}.tiff"
+                if view_path.exists():
+                    saved = read_direct_input(view_path) or {}
+                    wants_volume = bool(self._volume_params.denoise_channels or self._volume_params.psf_paths)
+                    if bool(saved.get("volume")) != wants_volume:
+                        raise ValueError(
+                            "This field already has a segmentation view with a different volume input. "
+                            "Use a separate project copy to preserve the existing masks and tiles."
+                        )
+                volume = prepare_volume(
+                    path, self._direct_folder.parent / VOLUME_FOLDER, self._volume_params,
+                    cancelled=lambda: self._cancel_requested,
+                )
+            view = prepare_direct_input(
+                path, self._direct_folder, self._direct_params,
+                volume_requested=self._volume_params is not None, volume_path=volume,
+            )
         except Exception as exc:
             return SegmentProcessResult(path=path, success=False, error=str(exc))
         return replace(segment_and_save(view, self._model, self._params), path=path)

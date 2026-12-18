@@ -151,6 +151,7 @@ class TileAnnotations(MutableMapping):
         self._category_vocab = []
         self.channel_colors = {}
         self.channel_display = {}
+        self.blackout = False
         migrated = False
         if os.path.exists(self.file_path):
             sidecar = self._parse_sidecar(self.file_path)
@@ -159,6 +160,7 @@ class TileAnnotations(MutableMapping):
             self._category_vocab = sidecar["vocab"]
             self.channel_colors = sidecar["channel_colors"]
             self.channel_display = sidecar["channel_display"]
+            self.blackout = sidecar["blackout"]
             migrated = sidecar["migrated"]
         if self.vocab_path is not None:
             # Before any save below, which drops this sidecar's header.
@@ -177,6 +179,7 @@ class TileAnnotations(MutableMapping):
             "vocab": [],
             "channel_colors": {},
             "channel_display": {},
+            "blackout": False,
             "migrated": False,
         }
         with open(file_path, "r", encoding="utf-8") as f:
@@ -188,6 +191,9 @@ class TileAnnotations(MutableMapping):
                     )
                     continue
                 parts = line.split("\t")
+                if parts[0] == "#blackout_outside_mask":
+                    result["blackout"] = parts[1:] == ["1"]
+                    continue
                 if parts[0] == "#channel_colors":
                     result["channel_colors"] = cls._parse_channel_colors(parts[1:])
                     continue
@@ -348,6 +354,8 @@ class TileAnnotations(MutableMapping):
             if self.channel_display:
                 display = {index: state.to_saved() for index, state in self.channel_display.items()}
                 f.write("#channel_display\t" + json.dumps(display, sort_keys=True) + "\n")
+            if self.blackout:
+                f.write("#blackout_outside_mask\t1\n")
             for relpath, category in sorted(self._categories.items()):
                 confidence = self.confidences.get(relpath)
                 if confidence is None:
@@ -593,6 +601,12 @@ class TileAnnotations(MutableMapping):
         self.channel_display = dict(states)
         self.channel_colors = {index: state.colors for index, state in states.items()}
         self.save()
+
+    def set_blackout(self, enabled):
+        self.load()
+        if self.blackout != enabled:
+            self.blackout = enabled
+            self.save()
 
     def relpath(self, abs_path):
         """Convert an absolute image path to this store's relpath key."""

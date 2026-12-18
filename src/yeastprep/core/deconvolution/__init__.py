@@ -76,13 +76,12 @@ def _auto_device() -> torch.device:
 def deconvolve(
     data,
     psf,
-    zoom: Union[float, tuple[float, float]] = 1.0,
+    zoom: Union[float, tuple[float, ...]] = 1.0,
     background: float = 0.0,
     device: Union[torch.device, str, None] = None,
     **nlcg_kwargs,
 ) -> NLCGResult:
-    """Deconvolve one 2D image against one PSF -- the single entry point
-    most callers need.
+    """Deconvolve a 2D image or 3D volume against a PSF on the same grid.
 
     Builds the :class:`.model.ForwardModel`, moves data to the target
     device, seeds the solve with an edge-tapered init (see
@@ -92,11 +91,11 @@ def deconvolve(
     data-shaped, since ``model.op`` maps padded -> data.
 
     Args:
-        data: Observed 2D detector image (numpy array or tensor). Already
+        data: Observed 2D detector image or 3D volume (array or tensor). Already
             in whatever units the likelihood should be exact in -- convert
             ADU to photons first via :class:`.photon_calibration.SolveUnits`
             or :class:`.photon_calibration.PhotonCalibration` if needed.
-        psf: Point spread function, a **centered** 2D array (peak at the
+        psf: Point spread function, a **centered** array (peak at the
             array center), at visible-space pixel spacing (data spacing /
             zoom).
         zoom: Visible pixels per data pixel, >= 1. ``1.0`` (the default)
@@ -111,8 +110,8 @@ def deconvolve(
         ``model.visible_shape``.
     """
     data_t: Tensor = torch.as_tensor(data, dtype=torch.float32)
-    if data_t.ndim != 2:
-        raise ValueError(f"data must be 2D, got shape {tuple(data_t.shape)}")
+    if data_t.ndim not in (2, 3):
+        raise ValueError(f"data must be 2D or 3D, got shape {tuple(data_t.shape)}")
 
     resolved_device = torch.device(device) if device is not None else _auto_device()
     data_t = data_t.to(device=resolved_device)

@@ -211,6 +211,20 @@ class PooledAnnotations:
             settings.update(store.display_settings())
         return settings
 
+    def blackout_for(self, path):
+        return self._owner(path).blackout
+
+    def all_blackout(self, paths=()):
+        stores = list(self._stores.values()) if not paths else [self._owner(p) for p in paths]
+        return bool(stores) and all(store.blackout for store in stores)
+
+    def set_blackout(self, enabled, paths=()):
+        stores = self._stores.values() if not paths else {
+            store.root_dir: store for store in map(self._owner, paths)
+        }.values()
+        for store in stores:
+            store.set_blackout(enabled)
+
     def set_display_settings(self, states, *, changed=None):
         for store in self._stores.values():
             if changed is None:

@@ -75,13 +75,14 @@ SUPPORTED_RAW_PATTERNS = ("*.ims", "*.czi", "*.nd2", "*.tif", "*.tiff")
 # and set of stages themselves come from the one shared sequence --
 # core.stages.PIPELINE, minus the virtual "segmentation" stage, which has
 # no tree node (see the module docstring above).
-_STAGE_ORDER = (RAW_STAGE, project_core.STAGE_DIRECT) + tuple(
+_STAGE_ORDER = (RAW_STAGE, project_core.STAGE_DIRECT, project_core.STAGE_VOLUME) + tuple(
     spec.key for spec in stages_core.PIPELINE
     if spec.key not in {RAW_STAGE, stages_core.STAGE_SEGMENTATION}
 )
 _STAGE_LABELS = {
     RAW_STAGE: "Raw input",
     project_core.STAGE_DIRECT: "00 · Direct views",
+    project_core.STAGE_VOLUME: "00 · 3D segmentation views",
     project_core.STAGE_REDUCED: "01 · Reduced (2D)",
     project_core.STAGE_DENOISED: "02 · Denoised",
     project_core.STAGE_DECONVOLVED: "03 · Deconvolved",
@@ -308,6 +309,7 @@ class ProjectTreePanel(QWidget):
         for stage in _2D_STAGES:
             self.source_combo.addItem(_STAGE_LABELS[stage], stage)
         self.source_combo.addItem("Direct from source images (skip preprocessing)", project_core.STAGE_DIRECT)
+        self.source_combo.addItem("3D stack (optional volume processing)", project_core.STAGE_VOLUME)
         self.source_combo.currentIndexChanged.connect(self._on_source_combo_changed)
         v.addWidget(self.source_combo)
         return group

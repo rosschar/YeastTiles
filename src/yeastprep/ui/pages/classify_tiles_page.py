@@ -102,7 +102,7 @@ class ClassifyTilesPage(QWidget):
                 "sub-population without changing what training uses.",
             )
         )
-        export_stacks = QPushButton("Export 3D Tiles from Checked Fields...")
+        export_stacks = QPushButton("Export Cell TIFFs from Checked Fields...")
         export_stacks.setToolTip(
             "Save the original Z stack around every cell in the checked fields as an OME-TIFF."
         )
@@ -564,6 +564,8 @@ class ClassifyTilesPage(QWidget):
         )
         window.show()
         self._embedding_viewer_windows.append(window)
+        window.blackout_changed.connect(self.embedding_explorer.refresh_mask_blackout)
+        self.embedding_explorer.blackout_changed.connect(window.refresh_mask_blackout)
         window.destroyed.connect(
             lambda: self._embedding_viewer_windows.remove(window)
         )

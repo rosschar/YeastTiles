@@ -217,7 +217,7 @@ class TileGenerationPage(QWidget):
             self.export_btn.setToolTip(
                 "No 2D images available yet -- run Data Reduction (and Segmentation) first."
             )
-        elif source_stage == project_core.STAGE_DIRECT and not self.tree_panel.all_paths_for_stage(source_stage):
+        elif source_stage in (project_core.STAGE_DIRECT, project_core.STAGE_VOLUME) and not self.tree_panel.all_paths_for_stage(source_stage):
             self.export_btn.setToolTip("Run Segmentation on the checked source images to create direct views.")
         elif not checked:
             self.export_btn.setToolTip("Check at least one file in the tree to export.")

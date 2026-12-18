@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+from .tiff_source import enrich_tiff_metadata, file_identity, open_volume, read_volume_header, VOLUME_FOLDER
+
 import numpy as np
 
 RAW_EXTENSIONS = {".ims", ".czi", ".nd2"}
@@ -40,6 +42,8 @@ class SourceStack:
         close = getattr(self.proxy, "close", None)
         if close is not None:
             close()
+        elif isinstance(self.proxy, np.memmap):
+            self.proxy._mmap.close()
 
     def raw_crop_region(self, centroid, shape):
         """Map a tile window to original XY, clipping at actual image edges."""
@@ -89,6 +93,11 @@ def open_source_stack(root, stem, field_shape, *, filename=None):
         ))
         and (filename is None or path.name == filename)
     ]
+    if not matches and filename is None:
+        matches = [
+            path for path in Path(root).iterdir()
+            if path.is_file() and path.stem == stem and path.suffix.lower() in {".tif", ".tiff"}
+        ]
     if len(matches) != 1:
         raise ValueError(f"Expected one matching source image for {stem} in {root}.")
     try:
@@ -99,9 +108,11 @@ def open_source_stack(root, stem, field_shape, *, filename=None):
     proxy, metadata = load_image(str(path))
     names = [channel.get("name") for channel in (metadata.get("channels") or [])]
     try:
-        return SourceStack(proxy, path, field_shape, names, metadata=metadata)
-    except ValueError:
-        proxy.close()
+        return SourceStack(proxy, path, field_shape, names, metadata=enrich_tiff_metadata(path, metadata))
+    except Exception:
+        close = getattr(proxy, "close", None)
+        if close is not None:
+            close()
         raise
 
 
@@ -124,8 +135,112 @@ def cell_source_stack(container):
     stack = open_source_stack(
         root, path.stem, field_shape, filename=container.metadata.get("raw_filename")
     )
+    recorded = (container.metadata.get("direct_input") or {}).get("source")
+    if recorded is not None and file_identity(stack.path) != recorded:
+        stack.close()
+        raise ValueError("The original source changed after tiling. Re-export the tiles before exporting TIFFs.")
     expected = container.metadata.get("raw_shape")
     if expected is not None and tuple(expected) != tuple(stack.proxy.shape):
         stack.close()
         raise ValueError("The original stack dimensions changed after the tiles were exported.")
     return stack
+
+
+def _recorded_file(directory, record):
+    filename = record.get("filename")
+    if not filename or Path(filename).name != filename:
+        raise ValueError("The tile has an invalid recorded source filename.")
+    path = directory / filename
+    if not path.is_file():
+        raise ValueError(f"The recorded source {path.name} is unavailable.")
+    actual = file_identity(path)
+    if any(actual[key] != record.get(key) for key in actual):
+        raise ValueError(f"{path.name} changed after tiling. Re-export the tiles before exporting TIFFs.")
+    return path
+
+
+def cell_processed_source(container):
+    """Resolve the exact volume or 2D stage image used to create these tiles."""
+    from .channel_metadata import tile_channel_layout
+    from .stack_export import _acquisition_sidecars, _source_metadata
+    import tifffile
+
+    root = container.path.parent.parent
+    direct = container.metadata.get("direct_input") or {}
+    field_shape = container.metadata.get("field_shape")
+    if not field_shape:
+        raise ValueError("The field geometry is unavailable. Re-export the tiles first.")
+    if direct.get("volume_requested"):
+        volume = direct.get("volume")
+        if volume is None:
+            _recorded_file(root, direct["source"])
+            stack = cell_source_stack(container)
+            stack.metadata = {**stack.metadata, "processing": {}}
+            return stack
+        path = _recorded_file(root / VOLUME_FOLDER, volume)
+        header = read_volume_header(path)
+        data, meta = open_volume(path)
+        return SourceStack(data, path, field_shape, metadata={
+            **meta, "processing": header["processing"], "original_source": header["source"],
+            "original_acquisition_metadata": header.get("acquisition"),
+            "original_sidecars": header.get("sidecars", {}),
+        })
+
+    info = container.metadata.get("source_view")
+    if not info:
+        raise ValueError("The processed source is not recorded in these tiles. Re-export the packed tiles first.")
+    stage = info.get("stage")
+    if stage not in {"00_direct", "01_reduced", "02_denoised", "03_deconvolved"}:
+        raise ValueError("The recorded 2D source does not identify a YeastPrep stage.")
+    path = _recorded_file(root / stage, info)
+    with tifffile.TiffFile(path) as tif:
+        # Stage TIFFs are uncompressed on disk. Read only the requested
+        # crop area when the image can be memory-mapped.
+        ij = tif.imagej_metadata or {}
+        view_metadata = {key: value for key, value in ij.items() if key != "yeastprep_channels"}
+        try:
+            data = tifffile.memmap(path, mode="r")
+        except ValueError:
+            data = tif.asarray()
+    if data.ndim == 2:
+        data = data[None]
+    if data.ndim != 3:
+        raise ValueError("The recorded processed image is not a 2D channel stack.")
+
+    layout = tile_channel_layout(container.metadata)
+    ordered_planes = sorted(layout)
+    # Extra projections from legacy tile exports can extend past the stage image.
+    descriptors = info.get("channels") or [layout[plane] for plane in ordered_planes[:data.shape[0]]]
+    channels = [
+        {"name": channel.get("name"), "emission_wavelength": channel.get("emission_nm"),
+         "source_index": channel.get("source_index")}
+        for channel in descriptors
+    ]
+    try:
+        original = cell_source_stack(container)
+    except (OSError, RuntimeError, ValueError):
+        original = None
+    if original is not None:
+        try:
+            original_metadata = original.metadata.get("channels") or ()
+            for channel in channels:
+                index = channel["source_index"]
+                if index is not None and index < len(original_metadata):
+                    extra = original_metadata[index]
+                    channel.update({key: value for key, value in extra.items() if channel.get(key) is None})
+            original_info = {"file": original.path.name, **_source_metadata(original)}
+            originals = _acquisition_sidecars(original.path)
+            field_origin = original.origin
+        finally:
+            original.close()
+    else:
+        original_info = None
+        originals = {}
+        field_origin = None
+    metadata = enrich_tiff_metadata(path, {
+        "channels": channels, "processing": {"stage": stage, "view": view_metadata},
+        "original_acquisition_metadata": original_info, "original_field_origin_yx": field_origin,
+        "original_sidecars": originals,
+    })
+    metadata["channels"] = channels
+    return SourceStack(data[None, None], path, field_shape, metadata=metadata)

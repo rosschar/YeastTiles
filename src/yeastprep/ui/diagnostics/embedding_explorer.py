@@ -20,6 +20,7 @@ import numpy as np
 from qtpy.QtCore import QPoint, Qt, Signal
 from qtpy.QtGui import QImage, QKeySequence, QPixmap, QShortcut
 from qtpy.QtWidgets import (
+    QCheckBox,
     QDialog,
     QGridLayout,
     QHBoxLayout,
@@ -80,6 +81,7 @@ class _HoverPreview(QWidget):
 class EmbeddingExplorerWidget(QWidget):
     # Tags were written -- e.g. so the page can refresh annotation counts.
     annotationsChanged = Signal()
+    blackout_changed = Signal()
     # "Open in Viewer": the current grid's tile paths, for a full tile viewer.
     openInViewerRequested = Signal(list)
 
@@ -154,11 +156,16 @@ class EmbeddingExplorerWidget(QWidget):
         self.tile_size_slider.setValue(96)
         size_row.addWidget(self.tile_size_slider, 1)
         side_layout.addLayout(size_row)
+        self.blackout = QCheckBox("Black out pixels outside the mask")
+        self.blackout.setEnabled(False)
+        self.blackout.toggled.connect(self._set_blackout)
+        side_layout.addWidget(self.blackout)
 
         self.grid = ThumbnailGridWidget()
         self.grid.set_tile_size(self.tile_size_slider.value())
         self.grid.set_show_info(False)
         self.grid.set_display_for_path(self._display_for_path)
+        self.grid.set_blackout_for_path(self._blackout_for_path)
         grid_scroll = QScrollArea()
         grid_scroll.setWidgetResizable(True)
         grid_scroll.setWidget(self.grid)
@@ -214,6 +221,7 @@ class EmbeddingExplorerWidget(QWidget):
         self.grid.invalidate_pixmaps()
         self.grid.set_items([])
         self.grid.set_annotations({})
+        self._sync_blackout()
         self._refresh_categories()
         self.scatter.show_points(xy, self._labels, self._category_colors, self._title)
         self.selection_label.setText(
@@ -260,6 +268,7 @@ class EmbeddingExplorerWidget(QWidget):
             return
         self._pooled.reload()
         self.grid.invalidate_pixmaps()
+        self._sync_blackout()
         confirmed = {
             os.path.normpath(path): category
             for path, category, confidence in self._pooled.tagged_items()
@@ -364,6 +373,7 @@ class EmbeddingExplorerWidget(QWidget):
             self._pooled.reload_selected(paths)
             self.grid.invalidate_pixmaps()
         self.grid.set_items(paths)
+        self._sync_blackout()
         self._refresh_badges()
         self.grid.select_all()
         self.grid.setFocus()
@@ -394,6 +404,29 @@ class EmbeddingExplorerWidget(QWidget):
 
     def _display_for_path(self, path):
         return self._pooled.display_settings(path) if self._pooled is not None else {}
+
+    def _blackout_for_path(self, path):
+        return self._pooled is not None and self._pooled.blackout_for(path)
+
+    def _sync_blackout(self):
+        self.blackout.setEnabled(self._pooled is not None)
+        self.blackout.blockSignals(True)
+        self.blackout.setChecked(
+            self._pooled is not None and self._pooled.all_blackout(self.grid.paths)
+        )
+        self.blackout.blockSignals(False)
+
+    def _set_blackout(self, enabled):
+        if self._pooled is not None:
+            self._pooled.set_blackout(enabled, self.grid.paths)
+            self.grid.invalidate_pixmaps()
+            self.blackout_changed.emit()
+
+    def refresh_mask_blackout(self):
+        if self._pooled is not None:
+            self._pooled.reload_selected(self.grid.paths)
+            self.grid.invalidate_pixmaps()
+            self._sync_blackout()
 
     # ------------------------------------------------------------------
     # Previews

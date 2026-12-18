@@ -82,6 +82,37 @@ def test_viewer_display_persists_and_umap_renders_same_composite(explorer_setup)
         reopened.close()
 
 
+def test_blackout_toggle_matches_umap_and_viewer(tmp_path, qapp):
+    folder = tmp_path / "05_tiles"
+    folder.mkdir()
+    container = folder / "field.tiles"
+    crop = _crop(9)
+    crop[2, :5] = 0
+    cell = "field_cell00001"
+    write_container(container, [(cell, 1, crop)], metadata={"field_shape": list(crop.shape[-2:])})
+    path = str(container / cell)
+    pooled = PooledAnnotations([container])
+    explorer = EmbeddingExplorerWidget()
+    explorer.show_embedding(np.zeros((1, 2)), [UNLABELED_LABEL], [path], pooled)
+    viewer = MainWindow([container], [path])
+    try:
+        full = viewer.thumbnail_grid.rgb_for(path)
+        assert full[:5].any()
+        viewer.set_mask_blackout(True)
+        masked = viewer.thumbnail_grid.rgb_for(path)
+        assert not masked[:5].any()
+        np.testing.assert_array_equal(full[5:], masked[5:])
+        explorer._on_lasso([0])
+        assert explorer.blackout.isChecked()
+        np.testing.assert_array_equal(explorer.grid.rgb_for(path), masked)
+        explorer.blackout.setChecked(False)
+        np.testing.assert_array_equal(explorer.grid.rgb_for(path), full)
+        assert not PooledAnnotations([container]).blackout_for(path)
+    finally:
+        explorer.shutdown()
+        viewer.close()
+
+
 def test_repeated_lasso_item_only_appears_once(explorer_setup):
     explorer, paths, _ = explorer_setup
     explorer._on_lasso([0, 1, 0, 1])

@@ -15,6 +15,7 @@ from qtpy.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from qtpy.QtWidgets import QMenu, QWidget
 
 from ..data.channel_state import default_channel_state
+from ..tile_mask import tile_mask
 from ..data.palette import readable_text_color
 from ..tile_container import tile_display_name
 from ..data.thumbnail_cache import (
@@ -69,6 +70,7 @@ class ThumbnailGridWidget(QWidget):
 
         self._channel_state = None  # ChannelStateList, see set_channel_state
         self._display_for_path = None
+        self._blackout_for_path = None
 
         self._pixmap_cache = {}  # path -> QPixmap
         self._decode_errors = {}  # path -> error message
@@ -124,6 +126,10 @@ class ThumbnailGridWidget(QWidget):
 
     def set_display_for_path(self, display_for_path):
         self._display_for_path = display_for_path
+        self.invalidate_pixmaps()
+
+    def set_blackout_for_path(self, blackout_for_path):
+        self._blackout_for_path = blackout_for_path
         self.invalidate_pixmaps()
         self.invalidate_pixmaps()
 
@@ -185,8 +191,7 @@ class ThumbnailGridWidget(QWidget):
         if entry is None:
             return None
         plane, default_clims = entry
-        params = self._channel_params(path, default_clims)
-        return composite_to_rgb(plane, params)
+        return self._composite(path, plane, default_clims)
 
     def rgb_for(self, path):
         """Composited ``(H, W, 3)`` uint8 array for *path* in this grid's
@@ -200,7 +205,7 @@ class ThumbnailGridWidget(QWidget):
         if path in self._visible_paths or path in self._decode_errors:
             self.decoded.emit(path)
         plane, default_clims = entry
-        return composite_to_rgb(plane, self._channel_params(path, default_clims))
+        return self._composite(path, plane, default_clims)
 
     def close(self):
         self._worker.close()
@@ -369,8 +374,7 @@ class ThumbnailGridWidget(QWidget):
         if entry is None:
             return None
         plane, default_clims = entry
-        params = self._channel_params(path, default_clims)
-        rgb = composite_to_rgb(plane, params)
+        rgb = self._composite(path, plane, default_clims)
         h, w, _ = rgb.shape
         qimg = QImage(rgb.data, w, h, rgb.strides[0], QImage.Format_RGB888).copy()
         pixmap = QPixmap.fromImage(qimg).scaled(
@@ -381,6 +385,14 @@ class ThumbnailGridWidget(QWidget):
         )
         self._pixmap_cache[path] = pixmap
         return pixmap
+
+    def _composite(self, path, plane, default_clims):
+        rgb = composite_to_rgb(plane, self._channel_params(path, default_clims))
+        if self._blackout_for_path is not None and self._blackout_for_path(path):
+            mask = tile_mask(path, plane)
+            if mask is not None:
+                rgb[~mask] = 0
+        return rgb
 
     def _channel_params(self, path, default_clims):
         params = []

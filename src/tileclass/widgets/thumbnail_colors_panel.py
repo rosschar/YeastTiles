@@ -190,6 +190,11 @@ class ThumbnailColorsPanel(QWidget):
         note.setWordWrap(True)
         note.setStyleSheet("color: #888; font-size: 10px;")
         layout.addWidget(note)
+        if hasattr(viewer, "set_mask_blackout"):
+            self.blackout = QCheckBox("Black out pixels outside the mask")
+            self.blackout.setChecked(viewer.annotations.all_blackout())
+            self.blackout.toggled.connect(viewer.set_mask_blackout)
+            layout.addWidget(self.blackout)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)

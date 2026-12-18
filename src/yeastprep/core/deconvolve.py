@@ -14,6 +14,7 @@ from .combined_tiff import (
     BRIGHTFIELD_CHANNEL,
     TARGET_CHANNEL,
     read_processed_tiff,
+    read_processing,
     read_z_count,
     write_processed_tiff,
 )
@@ -243,12 +244,22 @@ def deconvolve_and_save(
             for index, source in enumerate(source_channels)
         )
 
+        history = read_processing(output_path if params.enabled and output_path.exists() else path)
+        if selected:
+            history.append({
+                "step": "deconvolve", "psf_by_processed_plane_zero_based": {
+                    index: Path(params.psf_for_channel(index)).name for index in sorted(selected)
+                },
+                "zoom": params.zoom, "iterations": params.num_iter,
+                "camera_offset": params.camera_offset, "background": params.background,
+            })
         write_processed_tiff(
             output_path,
             output_channels,
             scale,
             n_z=n_z,
             descriptors=descriptors,
+            processing=history,
         )
 
         return DeconvolveProcessResult(path=path, success=True, output_path=output_path)

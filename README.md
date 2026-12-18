@@ -268,6 +268,28 @@ To compare a different slice or projection for the same field, use a
 separate project copy. YeastPrep protects existing views and tiles from
 being replaced with a different source view.
 
+### Keep the Z stack through processing
+
+Choose **3D stack (optional volume processing)** in the segmentation source
+menu. Select a source file and click **Set up 3D segmentation**. The middle
+slice, selected slice, or maximum-intensity projection is still the 2D image
+used for Cellpose and the tile grid.
+
+- Leave the 3D preprocessing controls empty when the microscope software
+  has already processed the stack.
+- Check **Denoise** for each channel you want denoised. The existing
+  denoiser runs independently on each Z slice.
+- To deconvolve a fluorescence channel, select a calibrated 3D PSF
+  TIFF with the same Z and XY sampling as the image. The existing 2D PSF
+  Calculator produces a projected PSF for the 2D workflow. Supply a
+  volumetric PSF for this mode. Set the camera offset and background in
+  per-voxel units.
+
+Click **Segment & Save Selected**. Optional processing writes a
+lossless full-resolution stack to `00_processed_volumes/`. Segmentation
+uses an associated 2D view under **00 · 3D segmentation views**, and Tile
+Generation reads that view. Each input file uses its first time frame.
+
 ## Using tileclass (tile viewer / annotation)
 
 ```bash
@@ -287,7 +309,10 @@ the cell clear. **Additive** and **Overlay** show a filled mask. Use the
 channel checkboxes to control which planes are in the composite and the
 swatches to set each plane's color. Visibility, color, contrast, opacity,
 and blend mode are saved automatically. The UMAP tile grid reads the same
-settings for each field.
+settings for each field. **Black out pixels outside the mask** is saved
+with those settings. It is available in the viewer's **Colors** controls
+and beside the UMAP tile grid. In UMAP, changing it applies to the fields
+in the current lasso, or the plotted pool if the grid is empty.
 
 ### Acquisition channels and original Z slices
 
@@ -308,28 +333,33 @@ Older tiles need a saved centroid
 and their matching `01_reduced` image so their crop can be aligned.
 
 
-### Export cropped 3D TIFFs for Fiji
+### Export calibrated cell TIFFs for Fiji
 
 For individual cells, select tiles in the viewer and use **File → Export
-Selected Cells as 3D TIFFs**. To export across time points, check the desired
-fields in the **Classify Tiles** pool and click **Export 3D Tiles from Checked
+Selected Cells as TIFFs**. To export across time points, check the desired
+fields in the **Classify Tiles** pool and click **Export Cell TIFFs from Checked
 Fields**. The batch includes all cells in each checked field, regardless of
 annotation category. Choose an output folder. Each run creates a new
 `tile_stacks_*` folder with one subfolder per field and one losslessly
 compressed `<cell_id>_stack.ome.tif` per cell. Cancelling keeps completed TIFFs.
 
-The TIFF contains the original pixel values, acquisition channels, and every
-Z slice at the cell's XY coordinates. The XY window uses the tile size
-and can include nearby cells. At the raw image boundary, the crop stops
-at the last acquired pixel. For source files with multiple time frames, the
-export uses the first frame, which is the frame used for segmentation.
-Checking fields from multiple experimental time points includes each of those
-source files.
+Choose **Original source image** to crop the project input, including all
+available Z slices. Choose **Processed image used for this tile** to crop
+the recorded stage image. That is a full stack for 3D mode and a single
+plane for the 2D workflow. Re-export older packed tiles to record their
+processed source. The export dialog defaults to the saved blackout
+setting and lets you override it. When enabled, the export zeroes pixels
+outside the cell footprint on every slice. Otherwise it preserves the
+source pixel values across the full crop. The XY window follows the tile
+size and clips at the image boundary.
 
 Use **Plugins → Bio-Formats → Bio-Formats Importer** in Fiji to open the TIFF
 as a hyperstack. The TIFF stores the source reader's available pixel and Z
 spacing, channel names and wavelengths, and the crop's origin in the source.
-Each TIFF also embeds an acquisition metadata bundle in its OME annotation
+It stores the viewer's channel colors and embeds visibility, contrast,
+opacity and blend settings as OME annotations. Other readers can interpret
+display settings differently. Each TIFF also embeds the available acquisition
+and processing metadata in its OME annotation
 so the information travels with an individual crop. The same information is
 available in the field folder as `source_metadata.json` and any copied
 microscope metadata text files. Use the original image as the authoritative

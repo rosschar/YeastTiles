@@ -4,8 +4,11 @@ from time import monotonic
 
 from qtpy.QtCore import QThread, Qt, Signal
 from qtpy.QtWidgets import (
+    QComboBox,
     QDialog,
+    QDialogButtonBox,
     QFileDialog,
+    QFormLayout,
     QLabel,
     QMessageBox,
     QPlainTextEdit,
@@ -47,11 +50,11 @@ class _ExportThread(QThread):
 class _StackExportDialog(QDialog):
     def __init__(self, parent, directory, selection):
         super().__init__(parent)
-        self.setWindowTitle("Export 3D Tiles")
+        self.setWindowTitle("Export Cell TIFFs")
         self.resize(510, 150)
 
         layout = QVBoxLayout(self)
-        self.status = QLabel("Finding tiles and original images…")
+        self.status = QLabel("Finding tiles and their source images…")
         self.status.setTextFormat(Qt.PlainText)
         self.status.setWordWrap(True)
         self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -78,7 +81,7 @@ class _StackExportDialog(QDialog):
         self.progress.setRange(0, total)
         self.progress.setValue(done)
         if self.button.isEnabled():
-            self.status.setText("Exporting original cell stacks…")
+            self.status.setText("Exporting calibrated cell crops…")
 
     def _on_finished(self):
         self.progress.hide()
@@ -109,12 +112,33 @@ class _StackExportDialog(QDialog):
 
 def show_stack_export(parent, *, fovs=(), selected_paths=()):
     if not fovs and not selected_paths:
-        QMessageBox.information(parent, "Export 3D Tiles", "Select cells or check fields to export.")
+        QMessageBox.information(parent, "Export Cell TIFFs", "Select cells or check fields to export.")
         return
-    directory = QFileDialog.getExistingDirectory(parent, "Choose a Folder for the 3D Tile Export")
+    options = QDialog(parent)
+    options.setWindowTitle("Export Cell TIFFs")
+    layout = QFormLayout(options)
+    source = QComboBox()
+    source.addItem("Original source image", "raw")
+    source.addItem("Processed image used for this tile", "processed")
+    layout.addRow("Source", source)
+    mask = QComboBox()
+    mask.addItem("Use saved Tile Viewer setting", None)
+    mask.addItem("Black out pixels outside the mask", True)
+    mask.addItem("Keep the whole crop", False)
+    layout.addRow("Outside the mask", mask)
+    buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+    buttons.accepted.connect(options.accept)
+    buttons.rejected.connect(options.reject)
+    layout.addRow(buttons)
+    if options.exec_() != QDialog.Accepted:
+        return
+    directory = QFileDialog.getExistingDirectory(parent, "Choose a Folder for the Cell TIFFs")
     if not directory:
         return
-    dialog = _StackExportDialog(parent, directory, {"fovs": tuple(fovs), "selected_paths": tuple(selected_paths)})
+    dialog = _StackExportDialog(parent, directory, {
+        "fovs": tuple(fovs), "selected_paths": tuple(selected_paths),
+        "source": source.currentData(), "blackout": mask.currentData(),
+    })
     dialog.worker.start()
     try:
         dialog.exec_()

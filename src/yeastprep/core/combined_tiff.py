@@ -34,6 +34,7 @@ TARGET_CHANNEL = 1
 # have no key and are interpreted as the legacy brightfield/target pair.
 CHANNELS_KEY = "yeastprep_channels"
 DIRECT_INPUT_KEY = "yeastprep_direct_input"
+PROCESSING_KEY = "yeastprep_processing"
 
 
 @dataclass(frozen=True)
@@ -246,6 +247,7 @@ def write_processed_tiff(
     n_z: int | None = None,
     descriptors: tuple[ChannelDescriptor, ...] | list[ChannelDescriptor] | None = None,
     direct_input: dict | None = None,
+    processing: list[dict] | None = None,
 ) -> None:
     """Write an arbitrary processed-channel stack with identity metadata."""
     dz, dy, dx = scale
@@ -259,6 +261,8 @@ def write_processed_tiff(
     metadata[CHANNELS_KEY] = json.dumps([asdict(descriptor) for descriptor in descriptors])
     if direct_input is not None:
         metadata[DIRECT_INPUT_KEY] = json.dumps(direct_input)
+    if processing:
+        metadata[PROCESSING_KEY] = json.dumps(processing)
     tifffile.imwrite(
         path,
         combined[np.newaxis, np.newaxis],
@@ -318,3 +322,9 @@ def read_direct_input(path) -> dict | None:
     with tifffile.TiffFile(path) as tif:
         raw = (tif.imagej_metadata or {}).get(DIRECT_INPUT_KEY)
     return json.loads(raw) if raw is not None else None
+
+
+def read_processing(path) -> list[dict]:
+    with tifffile.TiffFile(path) as tif:
+        raw = (tif.imagej_metadata or {}).get(PROCESSING_KEY, "[]")
+    return json.loads(raw)
