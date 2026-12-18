@@ -21,7 +21,18 @@ from yeastprep.core.deconvolve import (
     psf_spacing_problem,
     read_pixel_size_um,
     run_deconvolve,
+    sibling_psfs,
 )
+
+
+def test_sibling_psfs_match_exact_wavelength_and_skip_ambiguous_files(tmp_path):
+    for name in ("psf_445nm.tif", "PSF_510.tiff", "another_510_nm.tif", "psf_1510nm.tif", "notes_640nm.txt"):
+        (tmp_path / name).touch()
+    paths, ambiguous = sibling_psfs(
+        tmp_path / "psf_445nm.tif", {1: 445.0, 2: 510.0, 3: 640.0, 4: 151.0}
+    )
+    assert paths == {1: str(tmp_path / "psf_445nm.tif")}
+    assert ambiguous == [2]
 
 
 def _synthetic_image(Ny=16, Nx=16, seed=0) -> np.ndarray:

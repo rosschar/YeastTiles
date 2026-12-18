@@ -11,6 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from qtpy.QtCore import QPoint  # noqa: E402
 from qtpy.QtWidgets import QApplication  # noqa: E402
 from tileclass.data.pooled_annotations import PooledAnnotations  # noqa: E402
+from tileclass.main_window import MainWindow  # noqa: E402
 from tileclass.tile_container import write_container  # noqa: E402
 
 from yeastprep.ui.diagnostics.embedding_explorer import EmbeddingExplorerWidget  # noqa: E402
@@ -56,6 +57,29 @@ def test_lasso_fills_grid_with_unlabeled_first_all_selected(explorer_setup):
     explorer._on_lasso([5, 0, 1])
     assert explorer.grid.paths == [paths[0], paths[1], paths[5]]
     assert explorer.grid.selected_paths == explorer.grid.paths
+
+
+def test_viewer_display_persists_and_umap_renders_same_composite(explorer_setup):
+    explorer, paths, container = explorer_setup
+    viewer = MainWindow([container], paths)
+    viewer.channel_state.resize(3)
+    viewer.channel_state.set(0, color_hex="#d03080", opacity=0.6, blend_mode="overlay", clim=(40, 140))
+    viewer.channel_state.set(1, visible=False)
+    viewer.channel_state.set(2, visible=False)
+    expected = viewer.thumbnail_grid.rgb_for(paths[0])
+    viewer.close()
+
+    reopened = MainWindow([container], paths)
+    reopened.max_C = 3
+    reopened._update_channel_state()
+    try:
+        assert reopened.channel_state[0].clim == (40, 140)
+        assert reopened.channel_state[1].visible is False
+        np.testing.assert_array_equal(reopened.thumbnail_grid.rgb_for(paths[0]), expected)
+        explorer._on_lasso([0])
+        np.testing.assert_array_equal(explorer.grid.rgb_for(paths[0]), expected)
+    finally:
+        reopened.close()
 
 
 def test_repeated_lasso_item_only_appears_once(explorer_setup):

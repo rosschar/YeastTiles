@@ -44,6 +44,9 @@ class PooledAnnotations:
         return os.path.normpath(os.path.abspath(abs_path))
 
     def _owner(self, key):
+        owner = self._stores.get(os.path.dirname(key))
+        if owner is not None:
+            return owner
         best = None
         for folder in self.folders:
             if key == folder or key.startswith(folder + os.sep):
@@ -199,6 +202,33 @@ class PooledAnnotations:
     def set_channel_colors(self, channel_colors):
         for store in self._stores.values():
             store.set_channel_colors(channel_colors)
+
+    def display_settings(self, path=None):
+        if path is not None:
+            return self._owner(path).display_settings()
+        settings = {}
+        for store in self._stores.values():
+            settings.update(store.display_settings())
+        return settings
+
+    def set_display_settings(self, states, *, changed=None):
+        for store in self._stores.values():
+            if changed is None:
+                store.set_display_settings(states)
+                continue
+            store.load()
+            merged = store.display_settings()
+            for index in changed:
+                if index in states:
+                    merged[index] = states[index]
+                else:
+                    merged.pop(index, None)
+            store.set_display_settings(merged)
+
+    def reload_selected(self, paths):
+        folders = {os.path.dirname(path) for path in paths}
+        for folder in folders:
+            self._owner(os.path.join(folder, "")).load()
 
     # ------------------------------------------------------------------
 

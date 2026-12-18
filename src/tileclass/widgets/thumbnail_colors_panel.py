@@ -224,10 +224,14 @@ class ThumbnailColorsPanel(QWidget):
                 if widget is not None:
                     widget.deleteLater()
             self.rows = []
-            for c in range(len(self.states)):
+            labels = getattr(self.viewer, "channel_labels", {})
+            channels = dict.fromkeys([*labels, *range(len(self.states))])
+            for c in channels:
+                if c >= len(self.states):
+                    continue
                 row = _ColorRow(
                     c, self.states[c], self._displayed_clim(c),
-                    name=getattr(self.viewer, "channel_labels", {}).get(c),
+                    name=labels.get(c),
                 )
                 row.colorChanged.connect(lambda i, v: self.states.set(i, color_hex=v))
                 row.blendModeChanged.connect(lambda i, v: self.states.set(i, blend_mode=v))
@@ -240,7 +244,8 @@ class ThumbnailColorsPanel(QWidget):
                 self.rows_layout.addWidget(row)
             self.rows_layout.addStretch()
         else:
-            for c, row in enumerate(self.rows):
+            for row in self.rows:
+                c = row.channel_idx
                 row.set_state(self.states[c], self._displayed_clim(c))
 
     def closeEvent(self, event):

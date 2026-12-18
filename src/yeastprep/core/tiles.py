@@ -14,7 +14,7 @@ real Cellpose GUI afterward) rather than re-running segmentation here.
 
 import shutil
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import NamedTuple
 
@@ -25,7 +25,7 @@ from tileclass.data.annotations import TileAnnotations
 from tileclass.source_stack import axis_slices, open_source_stack
 from tileclass.tile_container import TileContainer, write_container
 
-from .combined_tiff import load_processed_channels, read_channel_descriptors
+from .combined_tiff import read_processed_tiff
 from .fs_status import dir_has_files
 from .segmentation import load_saved_masks, seg_npy_path
 
@@ -184,8 +184,7 @@ def export_tiles(
                 error="No saved segmentation (_seg.npy) found -- run Segmentation first.",
             )
 
-        processed_channels = load_processed_channels(path)
-        descriptors = read_channel_descriptors(path)
+        processed_channels, _, descriptors = read_processed_tiff(path)
         brightfield, target = processed_channels[:2]
         if masks.shape != brightfield.shape:
             return TileExportResult(
@@ -199,8 +198,11 @@ def export_tiles(
 
         fov_id = path.stem
         container_path = out_dir / f"{fov_id}.tiles"
-        marker_projections = []
-        metadata = {"field_shape": list(masks.shape)}
+        extra_projections = list(processed_channels[2:])
+        tile_descriptors = [asdict(descriptors[0]), asdict(descriptors[1]), None]
+        tile_descriptors.extend(asdict(descriptor) for descriptor in descriptors[2:])
+        metadata = {"field_shape": list(masks.shape), "acquisition_channels": tile_descriptors}
+        # Compatibility for callers exporting the old two explicitly selected projections.
         if marker_channels is not None:
             stack = open_source_stack(path.parent.parent, fov_id, masks.shape)
             if (
@@ -214,33 +216,41 @@ def export_tiles(
                 for index, descriptor in enumerate(descriptors)
                 if descriptor.source_index is not None
             }
-            marker_projections = [
-                processed_by_source[channel]
-                if channel in processed_by_source
-                else stack.projection(channel)
+            try:
+                markers = [
+                    processed_by_source[channel] if channel in processed_by_source
+                    else stack.projection(channel)
+                    for channel in marker_channels
+                ]
+                metadata.update(
+                    raw_filename=stack.path.name,
+                    raw_shape=list(stack.proxy.shape),
+                    marker_channels=list(marker_channels),
+                    marker_projection_source=[
+                        "processed" if channel in processed_by_source else "raw"
+                        for channel in marker_channels
+                    ],
+                )
+            finally:
+                stack.close()
+            source_descriptors = {item.source_index: asdict(item) for item in descriptors}
+            tile_descriptors[3:3] = [
+                source_descriptors.get(channel, {"source_index": channel, "role": "fluorescence"})
                 for channel in marker_channels
             ]
-            metadata.update(
-                raw_filename=stack.path.name,
-                raw_shape=list(stack.proxy.shape),
-                marker_channels=list(marker_channels),
-                marker_projection_source=[
-                    "processed" if channel in processed_by_source else "raw"
-                    for channel in marker_channels
-                ],
-            )
+            extra_projections[:0] = markers
 
         records = []
         cells = []
         for geom in cell_geometry(masks, params.size):
             cell_id = cell_id_for(fov_id, geom.label)
             crop = crop_cell(masks, brightfield, target, geom, params)
-            if marker_projections:
-                markers = np.stack([
-                    crop_to_uint8(marker, geom, params.size, params.contrast_lo_pct, params.contrast_hi_pct)
-                    for marker in marker_projections
+            if extra_projections:
+                extras = np.stack([
+                    crop_to_uint8(plane, geom, params.size, params.contrast_lo_pct, params.contrast_hi_pct)
+                    for plane in extra_projections
                 ])
-                crop = np.concatenate((crop, markers), axis=0)
+                crop = np.concatenate((crop, extras), axis=0)
             # The centroid lets a later re-export find this same cell again
             # after its mask labels get renumbered -- see _carry_over_tags.
             cells.append((cell_id, geom.label, crop, {"centroid": list(geom.centroid)}))

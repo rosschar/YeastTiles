@@ -28,7 +28,9 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from yeastprep.core.combined_tiff import BRIGHTFIELD_CHANNEL, TARGET_CHANNEL, load_combined_channels
+from yeastprep.core.combined_tiff import (
+    BRIGHTFIELD_CHANNEL, TARGET_CHANNEL, descriptor_labels, read_processed_tiff,
+)
 from yeastprep.core.segmentation import load_saved_masks, seg_npy_path
 
 from .. import settings
@@ -40,7 +42,6 @@ from ..rawstack.channel_controls import ChannelRow
 from .page_progress import PageProgress  # noqa: F401 -- shape of progress_changed, unused here
 
 _ROLE_BY_CHANNEL = {BRIGHTFIELD_CHANNEL: "brightfield", TARGET_CHANNEL: "target"}
-_LABEL_BY_CHANNEL = {BRIGHTFIELD_CHANNEL: "Brightfield", TARGET_CHANNEL: "Target/fluorescence"}
 _MASK_OUTLINE_RGBA = (1.0, 0.85, 0.0, 1.0)  # yellow, matches cellpose GUI / SegmentationPreviewPanel
 
 
@@ -52,7 +53,7 @@ class PreviewPage(QWidget):
     def __init__(self, tree_panel: ProjectTreePanel, parent=None):
         super().__init__(parent)
         self.tree_panel = tree_panel
-        self._loaded = False
+        self._channel_labels = {}
         self._channel_rows: list[ChannelRow] = []
 
         layout = QVBoxLayout(self)
@@ -87,22 +88,28 @@ class PreviewPage(QWidget):
 
         self.status_label = QLabel(
             "Select a reduced, denoised, or deconvolved file in the tree and click "
-            "'Preview' to see its brightfield + target/fluorescence overlay."
+            "'Preview' to see its channels."
         )
         layout.addWidget(self.status_label)
 
     def load_selection(self, stage: str, path: str, mode: str = "live"):
         try:
-            brightfield, target = load_combined_channels(path)
+            channels, _, descriptors = read_processed_tiff(path)
         except Exception as exc:
             self.status_label.setText(f"Failed to load {path}: {exc}")
             return
 
-        composite = np.stack([brightfield, target], axis=0)
-        if not self._loaded:
-            self.canvas.set_channels(2, composite.dtype, scale=(1.0, 1.0))
-            self._build_channel_rows()
-            self._loaded = True
+        composite = np.stack(channels, axis=0)
+        labels = descriptor_labels(descriptors)
+        if labels != self._channel_labels:
+            for row in self._channel_rows:
+                self.controls_layout.removeWidget(row)
+                row.setParent(None)
+                row.deleteLater()
+            self._channel_rows.clear()
+            self.canvas.set_channels(len(channels), composite.dtype, scale=(1.0, 1.0))
+            self._build_channel_rows(labels)
+            self._channel_labels = labels
 
         # Colors are re-applied (not just set once at first load) so a
         # colormap picked in the Raw Stack tab after this page's first use
@@ -129,11 +136,11 @@ class PreviewPage(QWidget):
             self.canvas.clear_overlay_mask()
         self.status_label.setText(f"{Path(path).name}{n_cells_msg}")
 
-    def _build_channel_rows(self):
-        for channel_idx in (BRIGHTFIELD_CHANNEL, TARGET_CHANNEL):
+    def _build_channel_rows(self, labels):
+        for channel_idx, label in labels.items():
             row = ChannelRow(
                 channel_idx,
-                _LABEL_BY_CHANNEL[channel_idx],
+                label,
                 self.canvas.display,
                 # Past uint16: 01_reduced/'s target channel is float32
                 # summed counts (core/pipeline.py's `sum_project`).

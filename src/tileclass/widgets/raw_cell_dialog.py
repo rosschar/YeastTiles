@@ -17,13 +17,14 @@ from qtpy.QtWidgets import (
 )
 
 from ..contrast import compute_percentile_clim
+from ..channel_metadata import channel_label
 from ..data.channel_state import ADDITIVE, OUTLINE
 from ..data.thumbnail_cache import composite_to_rgb
 from ..source_stack import MARKER_COLORS
 
 
 class RawCellDialog(QDialog):
-    def __init__(self, stack, centroid, mask, marker_channels=(), parent=None):
+    def __init__(self, stack, centroid, mask, marker_channels=(), parent=None, *, brightfield=None):
         super().__init__(parent)
         self.stack = stack
         self.centroid = centroid
@@ -48,11 +49,16 @@ class RawCellDialog(QDialog):
 
         colors = ("#bcbcbc", *MARKER_COLORS, "#6ac8ff", "#ffe15b", "#f6f6f6")
         marker_colors = dict(zip(marker_channels, MARKER_COLORS))
+        channel_metadata = stack.metadata.get("channels") or ()
         for channel in range(stack.n_channels):
-            name = stack.channel_names[channel] if channel < len(stack.channel_names) else None
+            meta = channel_metadata[channel] if channel < len(channel_metadata) else {}
+            name = str(meta.get("name") or "").strip().lower()
+            is_brightfield = channel == brightfield or name in {"bf", "brightfield", "bright field", "dic"}
             color = QColor(marker_colors.get(channel, colors[channel % len(colors)]))
             row = QHBoxLayout()
-            visible = QCheckBox(f"Ch {channel + 1}" + (f" · {name}" if name else ""))
+            visible = QCheckBox(channel_label(
+                channel, meta.get("emission_wavelength"), brightfield=is_brightfield,
+            ))
             visible.setChecked(True)
             visible.toggled.connect(self._draw_slice)
             row.addWidget(visible, 1)

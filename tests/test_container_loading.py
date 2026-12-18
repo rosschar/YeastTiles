@@ -10,6 +10,7 @@ import pytest
 from tileclass.load_thumbnail import load_plane
 from tileclass.scan import scan_container
 from tileclass.tile_container import write_container
+from tileclass.training.channels import tile_input_options, validate_tile_channels
 from tileclass.training.dataset import load_masked_crop
 
 
@@ -52,7 +53,7 @@ def test_marker_selection_preserves_input_order_and_applies_original_mask(tmp_pa
     tile = _write_masked_crop_container(container_path)
     path = container_path / cell_id
     original_input = load_masked_crop(path)
-    with pytest.raises(ValueError, match="missing Green marker"):
+    with pytest.raises(ValueError, match="missing Channel number unavailable"):
         load_masked_crop(path, ("green",))
 
     tile = np.concatenate((tile, np.full((2, 8, 8), [64, 128], dtype=np.uint8)
@@ -63,6 +64,35 @@ def test_marker_selection_preserves_input_order_and_applies_original_mask(tmp_pa
     result = load_masked_crop(path, ("magenta", "green"))
     expected = (tile[[4, 3]].astype(np.float64) / 255).astype(np.float32) * (tile[2] == 255)
     np.testing.assert_array_equal(result, expected)
+
+
+def test_numbered_inputs_follow_acquisition_identity_across_plane_orders(tmp_path):
+    bf = {"source_index": 2, "role": "brightfield"}
+    blue = {"source_index": 0, "emission_nm": 445}
+    green = {"source_index": 1, "emission_nm": 510}
+    cells = _write_masked_crop_container(tmp_path / "legacy.tiles")
+    green_plane = np.full_like(cells[0], 75)
+    container_paths = [tmp_path / "one.tiles", tmp_path / "two.tiles"]
+    write_container(
+        container_paths[0], [("cell", 1, np.stack([*cells, green_plane]))],
+        metadata={"acquisition_channels": [bf, blue, None, green]},
+    )
+    write_container(
+        container_paths[1], [("cell", 1, np.stack([cells[0], green_plane, cells[2], cells[1]]))],
+        metadata={"acquisition_channels": [bf, green, None, blue]},
+    )
+    labels, _ = tile_input_options(container_paths)
+    assert labels == {
+        "channel_1": "Channel 1: 445 nm",
+        "channel_2": "Channel 2: 510 nm",
+        "channel_3": "Channel 3: Brightfield",
+    }
+    selection = ("channel_2", "channel_1", "channel_3")
+    paths = [path / "cell" for path in container_paths]
+    validate_tile_channels(paths, selection)
+    a, b = (load_masked_crop(path, selection) for path in paths)
+    np.testing.assert_array_equal(a, b)
+    np.testing.assert_allclose(a[:, 4, 4], np.array([75, 200, 100]) / 255)
 
 
 def test_scan_container_returns_natsorted_virtual_paths(tmp_path):

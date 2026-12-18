@@ -28,6 +28,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from .channel_metadata import channel_labels, tile_channel_layout
 from .classifiers import CLASSIFIERS
 from .data.channel_state import ChannelStateList, default_channel_state
 from .data.palette import category_color, readable_text_color
@@ -64,24 +65,33 @@ class MainWindow(QMainWindow):
         # data/pooled_annotations.py) -- each keeps its own sidecar file.
         self.annotations = PooledAnnotations(folders)
         self.channel_labels = {}
-        if all(Path(folder).parent.name == "05_tiles" for folder in self.annotations.folders):
-            self.channel_labels = {
-                0: "Brightfield", 1: "Target", 2: "Mask", 3: "Green marker", 4: "Magenta marker",
-            }
+        if self.annotations.folders and all(
+            Path(folder).parent.name == "05_tiles" for folder in self.annotations.folders
+        ):
+            layouts = []
+            for folder in self.annotations.folders:
+                try:
+                    layouts.append(tile_channel_layout(get_container(folder).metadata))
+                except (OSError, ValueError):
+                    continue
+            for plane in set().union(*layouts):
+                entries = [layout[plane] for layout in layouts if plane in layout]
+                # A pooled checkbox may cover multiple acquisition layouts.
+                labels = {channel_labels({plane: item})[plane] for item in entries}
+                self.channel_labels[plane] = labels.pop() if len(labels) == 1 else "Mixed acquisition channels"
+            if layouts:
+                order = dict.fromkeys(plane for layout in layouts for plane in channel_labels(layout))
+                self.channel_labels = {plane: self.channel_labels[plane] for plane in order}
+            self.channel_labels[2] = "Segmentation mask"
         self._category_colors = {}
         self._recompute_category_colors()
 
         self._classifier_instances = {}  # name -> loaded TileClassifier
 
-        # Per-channel display state. Its colors are persisted to the
-        # annotation sidecar on every change, and seeded from it in
-        # _update_channel_state as channels are discovered (incrementally,
-        # as tiles decode) -- from a frozen snapshot, since seeding itself
-        # writes back through _on_channel_state_changed.
-        self._pending_channel_colors = dict(self.annotations.channel_colors)
+        self._pending_channel_display = self.annotations.display_settings()
         self.channel_state = ChannelStateList(0)
         self.channel_state.subscribe(self._on_channel_state_changed)
-        self._colors_seeded_channels = set()
+        self._seeding_display = False
 
         self.colors_panel = None
         self._colors_dock = None
@@ -162,41 +172,42 @@ class MainWindow(QMainWindow):
         """Channel count can only grow as more images finish decoding in
         the background."""
         self.max_C = max(self.max_C, self.thumbnail_grid.max_channels())
-        self.channel_state.resize(self.max_C)
-        self._seed_channel_colors()
+        previous_count = len(self.channel_state)
+        self._seeding_display = True
+        try:
+            self.channel_state.resize(self.max_C)
+            for index in range(previous_count, self.max_C):
+                state = self._pending_channel_display.get(index)
+                if state is not None:
+                    self.channel_state.set(
+                        index, color_hex=state.color_hex, blend_mode=state.blend_mode,
+                        opacity=state.opacity, visible=state.visible, clim=state.clim,
+                    )
+        finally:
+            self._seeding_display = False
 
         if self.colors_panel is not None and self._colors_dock.isVisible():
             self.colors_panel.refresh_ui()
 
-    def _seed_channel_colors(self):
-        """Apply any persisted per-channel color/blend-mode/opacity
-        overrides (from the annotation sidecar's #channel_colors line) to
-        newly-available channel indices, once each."""
-        for idx, (color_hex, blend_mode, opacity) in self._pending_channel_colors.items():
-            if idx in self._colors_seeded_channels or idx >= len(self.channel_state):
-                continue
-            self._colors_seeded_channels.add(idx)
-            self.channel_state.set(
-                idx, color_hex=color_hex, blend_mode=blend_mode, opacity=opacity
-            )
-
     def _on_channel_state_changed(self, _channel_idx):
-        # Sparse: only channels whose colors differ from their default get
-        # an entry, so merely opening a folder never touches the sidecar
-        # file unless the user actually changes a color.
-        # Channels not decoded yet keep their persisted entry.
-        n_channels = len(self.channel_state)
-        colors = {
-            idx: value for idx, value in self._pending_channel_colors.items() if idx >= n_channels
-        }
-        colors.update(
-            (c, self.channel_state[c].colors)
-            for c in range(n_channels)
-            if self.channel_state[c].colors != default_channel_state(c).colors
-        )
-        if colors == self.annotations.channel_colors:
+        if self._seeding_display:
             return
-        self.annotations.set_channel_colors(colors)
+        n_channels = len(self.channel_state)
+        states = {
+            idx: value for idx, value in self._pending_channel_display.items() if idx >= n_channels
+        }
+        states.update(
+            (c, self.channel_state[c])
+            for c in range(n_channels)
+            if self.channel_state[c] != default_channel_state(c)
+        )
+        if states != self._pending_channel_display:
+            changed = {_channel_idx} if _channel_idx >= 0 else {
+                index for index in states.keys() | self._pending_channel_display.keys()
+                if states.get(index) != self._pending_channel_display.get(index)
+            }
+            self.annotations.set_display_settings(states, changed=changed)
+            self._pending_channel_display = states
 
     def show_colors_panel(self):
         if self.colors_panel is None:
@@ -262,6 +273,7 @@ class MainWindow(QMainWindow):
             stack = cell_source_stack(container)
             dialog = RawCellDialog(
                 stack, centroid, tile[2], container.metadata.get("marker_channels", ()), parent=parent,
+                brightfield=tile_channel_layout(container.metadata)[0].get("source_index"),
             )
         except Exception as exc:
             QMessageBox.warning(parent, "Original Z Stack", str(exc))
@@ -626,6 +638,7 @@ class MainWindow(QMainWindow):
 
         self.thumbnail_grid = ThumbnailGridWidget()
         self.thumbnail_grid.set_channel_state(self.channel_state)
+        self.thumbnail_grid.set_display_for_path(self.annotations.display_settings)
         self.thumbnail_grid.set_tile_size(self.tile_size)
         self.thumbnail_grid.set_show_info(False)
         self.thumbnail_grid.selectionChanged.connect(self._on_selection_changed)

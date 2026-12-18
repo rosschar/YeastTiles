@@ -147,6 +147,32 @@ def test_marker_export_uses_processed_marker_planes_when_available(tmp_path):
     assert container.metadata["marker_projection_source"] == ["processed", "processed"]
 
 
+def test_export_includes_every_processed_channel_without_raw_stack(tmp_path):
+    image_path = tmp_path / "field.tiff"
+    shape = (32, 32)
+    channels = tuple(np.roll(np.arange(1024, dtype=np.float32).reshape(shape), idx, 0) for idx in range(5))
+    descriptors = tuple(
+        ChannelDescriptor(source, f"Channel {source + 1}", role, wavelength)
+        for source, role, wavelength in [
+            (3, "brightfield", None), (1, "target", 445), (0, "fluorescence", 510),
+            (2, "fluorescence", 580), (4, "fluorescence", 640),
+        ]
+    )
+    write_processed_tiff(image_path, channels, (1.0, 0.1, 0.1), descriptors=descriptors)
+    mask = np.zeros(shape, dtype=np.int32)
+    mask[8:16, 8:16] = 1
+    _write_synthetic_masks(image_path, mask)
+    params = TileParams(size=16)
+    result = export_tiles(image_path, tmp_path / "tiles", params)
+    assert result.success, result.error
+    container = TileContainer(tmp_path / "tiles" / "field.tiles")
+    tile = container.read("field_cell00001")
+    assert tile.shape == (6, 16, 16)
+    assert container.metadata["acquisition_channels"][5]["source_index"] == 4
+    expected = crop_to_uint8(channels[4], cell_geometry(mask, 16)[0], 16, 0.1, 99.9)
+    np.testing.assert_array_equal(tile[5], expected)
+
+
 def test_axis_slices_centers_window_when_fully_inside():
     src, dst = axis_slices(50.0, size=10, limit=128)
     assert (src.start, src.stop) == (45, 55)

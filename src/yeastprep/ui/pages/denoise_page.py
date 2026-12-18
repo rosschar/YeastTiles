@@ -23,7 +23,7 @@ from qtpy.QtWidgets import (
 
 from yeastprep.core import project as project_core
 from yeastprep.core.combined_tiff import (
-    descriptor_label,
+    descriptor_labels,
     load_processed_channels,
     read_channel_descriptors,
 )
@@ -142,10 +142,7 @@ class DenoisePage(QWidget):
             descriptors = read_channel_descriptors(paths[0])
         except Exception:
             return
-        labels = {
-            index: descriptor_label(index, descriptor)
-            for index, descriptor in enumerate(descriptors)
-        }
+        labels = descriptor_labels(descriptors)
         self._channel_labels = labels
         self.params_panel.set_available_channels(labels)
 
@@ -164,10 +161,7 @@ class DenoisePage(QWidget):
 
     def _set_source(self, channels, descriptors):
         self._source = dict(enumerate(channels))
-        labels = {
-            index: descriptor_label(index, descriptor)
-            for index, descriptor in enumerate(descriptors)
-        }
+        labels = descriptor_labels(descriptors)
         self._channel_labels = labels
         self.params_panel.set_available_channels(labels)
         self._source_generation += 1

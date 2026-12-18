@@ -22,6 +22,8 @@ from qtpy.QtWidgets import (
 )
 
 from pyvistra.io import load_image
+from tileclass.channel_metadata import channel_label
+from yeastprep.core.channels import is_brightfield_name
 
 from .canvas import RawStackCanvas
 from .channel_controls import ChannelRow
@@ -120,10 +122,10 @@ class RawStackViewerPanel(QWidget):
 
         clim_hi = 65535.0 if np.issubdtype(proxy.dtype, np.integer) else 1.0
         for c in range(C):
-            name = (
-                str(channels_meta[c].get("name"))
-                if c < len(channels_meta) and channels_meta[c].get("name")
-                else f"Channel {c}"
+            meta = channels_meta[c] if c < len(channels_meta) else {}
+            name = channel_label(
+                c, meta.get("emission_wavelength"),
+                brightfield=is_brightfield_name(str(meta.get("name") or "")),
             )
             row = ChannelRow(c, name, self.canvas.display, clim_bounds=(0.0, clim_hi))
             self._channel_rows.append(row)
@@ -145,7 +147,20 @@ class RawStackViewerPanel(QWidget):
         return True
 
     def channels_meta(self) -> list[dict]:
-        return list((self._meta or {}).get("channels") or [])
+        metadata = list((self._meta or {}).get("channels") or [])
+        if self._proxy is not None:
+            metadata.extend({} for _ in range(self._proxy.shape[2] - len(metadata)))
+        return metadata
+
+    def set_brightfield_channel(self, index):
+        metadata = self.channels_meta()
+        for row in self._channel_rows:
+            plane = row.channel_idx
+            label = channel_label(
+                plane, metadata[plane].get("emission_wavelength"), brightfield=plane == index,
+            )
+            row.name_label.setText(label)
+            row.name_label.setToolTip(label)
 
     def _on_display_changed(self, idx, field):
         if field == "colormap_name":

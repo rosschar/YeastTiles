@@ -16,12 +16,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from yeastprep.core.denoise import BRIGHTFIELD_CHANNEL, TARGET_CHANNEL, DenoiseParams
-
-CHANNEL_LABELS = {
-    BRIGHTFIELD_CHANNEL: "Channel 0 (brightfield)",
-    TARGET_CHANNEL: "Channel 1 (target/fluorescence)",
-}
+from yeastprep.core.denoise import DenoiseParams
 
 
 class DenoiseParamsPanel(QWidget):
@@ -60,13 +55,9 @@ class DenoiseParamsPanel(QWidget):
         self.channel_checks = {}
         self.channels_layout = QVBoxLayout()
         form.addRow("Batch channels", self.channels_layout)
-        self.set_available_channels(CHANNEL_LABELS)
-
         self.preview_combo = QComboBox()
-        for channel, label in CHANNEL_LABELS.items():
-            self.preview_combo.addItem(label, channel)
         self.preview_combo.currentIndexChanged.connect(
-            lambda _i: self.preview_channel_changed.emit(self.preview_channel())
+            lambda i: self.preview_channel_changed.emit(self.preview_channel()) if i >= 0 else None
         )
         form.addRow("Preview", self.preview_combo)
         return group
@@ -107,7 +98,6 @@ class DenoiseParamsPanel(QWidget):
 
     def set_available_channels(self, labels: dict[int, str]):
         """Rebuild controls from the selected TIFF's actual channel list."""
-        old_available = set(self.channel_checks)
         old_selected = set(self._requested_channels)
         while self.channels_layout.count():
             item = self.channels_layout.takeAt(0)
@@ -116,20 +106,18 @@ class DenoiseParamsPanel(QWidget):
         self.channel_checks = {}
         for channel, label in labels.items():
             check = QCheckBox(label)
-            check.setChecked(channel in old_selected or not old_available)
+            check.setChecked(channel in old_selected)
             check.toggled.connect(self._emit_params)
             self.channel_checks[channel] = check
             self.channels_layout.addWidget(check)
 
-        current_preview = self.preview_channel() if hasattr(self, "preview_combo") else None
-        if hasattr(self, "preview_combo"):
-            self.preview_combo.blockSignals(True)
-            self.preview_combo.clear()
-            for channel, label in labels.items():
-                self.preview_combo.addItem(label, channel)
-            index = self.preview_combo.findData(current_preview)
-            self.preview_combo.setCurrentIndex(index if index >= 0 else 0)
-            self.preview_combo.blockSignals(False)
+        current_preview = self.preview_channel()
+        self.preview_combo.blockSignals(True)
+        self.preview_combo.clear()
+        for channel, label in labels.items():
+            self.preview_combo.addItem(label, channel)
+        self.preview_combo.setCurrentIndex(max(self.preview_combo.findData(current_preview), 0))
+        self.preview_combo.blockSignals(False)
         self._emit_params()
 
     def preview_channel(self) -> int:
@@ -137,7 +125,8 @@ class DenoiseParamsPanel(QWidget):
 
     def _emit_params(self, _value=None):
         if not self._emitting:
-            self._requested_channels = {
+            self._requested_channels.difference_update(self.channel_checks)
+            self._requested_channels.update(
                 channel for channel, check in self.channel_checks.items() if check.isChecked()
-            }
+            )
             self.params_changed.emit(self.params())

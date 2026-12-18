@@ -11,8 +11,8 @@ every time the same folder is reopened:
     #categories\tCategoryA\tCategoryB\tCategoryC
     #channel_colors\t0=#ff8800:additive:1.0\t1=#00ff00:overlay:0.8
 
-``#channel_colors`` is the fast thumbnail grid's per-channel color/blend
--mode/opacity settings (see ``data/channel_state.py``); only
+``#channel_display`` stores visibility and contrast alongside the color,
+blend mode, and opacity that older files record in ``#channel_colors``. Only
 channels overridden from the default need an entry, so it's sparse and
 absent entirely for folders that never touched the Colors... panel.
 Any other ``#`` line (e.g. the ``#dims`` line older versions wrote) is
@@ -74,6 +74,7 @@ another writer saved since it loaded (e.g. human tags made while an
 inference pass was running).
 """
 
+import json
 import os
 from collections.abc import MutableMapping
 
@@ -149,6 +150,7 @@ class TileAnnotations(MutableMapping):
         self.confidences.clear()
         self._category_vocab = []
         self.channel_colors = {}
+        self.channel_display = {}
         migrated = False
         if os.path.exists(self.file_path):
             sidecar = self._parse_sidecar(self.file_path)
@@ -156,6 +158,7 @@ class TileAnnotations(MutableMapping):
             self.confidences.update(sidecar["confidences"])
             self._category_vocab = sidecar["vocab"]
             self.channel_colors = sidecar["channel_colors"]
+            self.channel_display = sidecar["channel_display"]
             migrated = sidecar["migrated"]
         if self.vocab_path is not None:
             # Before any save below, which drops this sidecar's header.
@@ -173,6 +176,7 @@ class TileAnnotations(MutableMapping):
             "confidences": {},
             "vocab": [],
             "channel_colors": {},
+            "channel_display": {},
             "migrated": False,
         }
         with open(file_path, "r", encoding="utf-8") as f:
@@ -186,6 +190,16 @@ class TileAnnotations(MutableMapping):
                 parts = line.split("\t")
                 if parts[0] == "#channel_colors":
                     result["channel_colors"] = cls._parse_channel_colors(parts[1:])
+                    continue
+                if parts[0] == "#channel_display" and len(parts) == 2:
+                    from .channel_state import ChannelState
+
+                    try:
+                        values = json.loads(parts[1])
+                        for index, fields in values.items():
+                            result["channel_display"][int(index)] = ChannelState.from_saved(fields)
+                    except (AttributeError, ValueError, TypeError):
+                        pass
                     continue
                 if line.startswith("#"):
                     continue
@@ -331,6 +345,9 @@ class TileAnnotations(MutableMapping):
                     + self._format_channel_colors(self.channel_colors)
                     + "\n"
                 )
+            if self.channel_display:
+                display = {index: state.to_saved() for index, state in self.channel_display.items()}
+                f.write("#channel_display\t" + json.dumps(display, sort_keys=True) + "\n")
             for relpath, category in sorted(self._categories.items()):
                 confidence = self.confidences.get(relpath)
                 if confidence is None:
@@ -562,6 +579,19 @@ class TileAnnotations(MutableMapping):
         opacity)}``."""
         self.load()
         self.channel_colors = dict(channel_colors)
+        self.save()
+
+    def display_settings(self):
+        from .channel_state import ChannelState
+
+        states = {index: ChannelState(*colors) for index, colors in self.channel_colors.items()}
+        states.update(self.channel_display)
+        return states
+
+    def set_display_settings(self, states):
+        self.load()
+        self.channel_display = dict(states)
+        self.channel_colors = {index: state.colors for index, state in states.items()}
         self.save()
 
     def relpath(self, abs_path):
