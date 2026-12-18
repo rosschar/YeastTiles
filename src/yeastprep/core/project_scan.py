@@ -25,6 +25,7 @@ from .fs_status import list_visible
 
 STAGE_RAW = stages_core.STAGE_RAW
 _2D_STAGES = (
+    project_core.STAGE_DIRECT,
     project_core.STAGE_REDUCED,
     project_core.STAGE_DENOISED,
     project_core.STAGE_DECONVOLVED,
@@ -79,7 +80,7 @@ def _producer_dir(root: Path, stage: str, config: project_core.ProjectConfig | N
     """Mirrors `ui/project_tree_panel.py`'s old `_producer_dir` /
     `core/stages.py`'s `_producer_dir` -- whichever folder feeds *into*
     `stage`, for staleness comparison."""
-    if stage == project_core.STAGE_REDUCED:
+    if stage in (project_core.STAGE_REDUCED, project_core.STAGE_DIRECT):
         return root
     if stage == project_core.STAGE_DENOISED:
         return root / project_core.STAGE_REDUCED

@@ -79,6 +79,7 @@ def tile_input_options(container_paths):
     """Numbered options common to all checked fields, plus old two-plane defaults."""
     common = None
     needs_legacy = set()
+    unsupported_legacy = set()
     first = {}
     for path in container_paths:
         try:
@@ -87,7 +88,9 @@ def tile_input_options(container_paths):
             continue
         layout = tile_channel_layout(metadata)
         for key in DEFAULT_INPUT_CHANNELS:
-            if layout.get(CHANNEL_PLANES[key], {}).get("source_index") is None:
+            if CHANNEL_PLANES[key] not in layout:
+                unsupported_legacy.add(key)
+            elif layout[CHANNEL_PLANES[key]].get("source_index") is None:
                 needs_legacy.add(key)
         acquisition = _acquisition_planes(metadata)
         if common is None:
@@ -103,7 +106,7 @@ def tile_input_options(container_paths):
     # A legacy pool can still train from its original brightfield/fluorescence pair.
     labels = {
         key: CHANNEL_LABELS[key] for key in DEFAULT_INPUT_CHANNELS
-        if common is None or key in needs_legacy
+        if key not in unsupported_legacy and (common is None or key in needs_legacy)
     }
     defaults = list(labels)
     if common:
@@ -124,7 +127,18 @@ def resolve_tile_planes(container, entry, channels):
     planes = []
     for channel in channels:
         if channel in DEFAULT_INPUT_CHANNELS:
-            planes.append(CHANNEL_PLANES[channel])
+            plane = CHANNEL_PLANES[channel]
+            declared = container.metadata.get("acquisition_channels")
+            if declared is not None and (plane >= len(declared) or declared[plane] is None):
+                raise ValueError(f"{container.path.name} lacks a channel required by this legacy checkpoint.")
+            if container.metadata.get("direct_input") and (
+                declared is None or declared[plane].get("role") != channel
+            ):
+                raise ValueError(
+                    f"{container.path.name} has no matching legacy model input. "
+                    "Choose a checkpoint trained on the numbered acquisition channels."
+                )
+            planes.append(plane)
         elif channel in acquisition and len(shape) == 3 and acquisition[channel][0] < shape[0]:
             planes.append(acquisition[channel][0])
         elif (
@@ -161,13 +175,15 @@ def brightfield_input_index(path, channels):
     container_path, cell_id = container_and_cell(path)
     container = get_container(container_path)
     planes = resolve_tile_planes(container, container.entries[cell_id], channels)
-    return planes.index(0) if 0 in planes else None
+    layout = tile_channel_layout(container.metadata)
+    return next((
+        index for index, plane in enumerate(planes)
+        if layout.get(plane, {}).get("role") == "brightfield"
+    ), None)
 
 
 def validate_tile_channels(paths, channels):
     """Check marker availability before training or writing a pooled prediction run."""
-    if all(channel in DEFAULT_INPUT_CHANNELS for channel in channels):
-        return
     containers = {}
     signatures = {}
     for path in paths:

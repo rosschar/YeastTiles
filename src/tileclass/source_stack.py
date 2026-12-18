@@ -83,11 +83,14 @@ def open_source_stack(root, stem, field_shape, *, filename=None):
     """Resolve the same-stem acquisition using paths relative to the project drive."""
     matches = [
         path for path in Path(root).iterdir()
-        if path.is_file() and path.stem == stem and path.suffix.lower() in RAW_EXTENSIONS
+        if path.is_file() and path.stem == stem
+        and (path.suffix.lower() in RAW_EXTENSIONS or (
+            filename is not None and path.suffix.lower() in {".tif", ".tiff"}
+        ))
         and (filename is None or path.name == filename)
     ]
     if len(matches) != 1:
-        raise ValueError(f"Expected one original .ims, .czi or .nd2 file for {stem} in {root}.")
+        raise ValueError(f"Expected one matching source image for {stem} in {root}.")
     try:
         from pyvistra.io import load_image
     except ImportError as exc:
