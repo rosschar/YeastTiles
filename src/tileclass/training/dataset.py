@@ -9,7 +9,7 @@ import numpy as np
 from torch.utils.data import Dataset
 
 from ..tile_container import container_and_cell, get_container
-from .channels import CHANNEL_PLANES, DEFAULT_INPUT_CHANNELS, MASK_PLANE, require_marker_planes
+from .channels import DEFAULT_INPUT_CHANNELS, MASK_PLANE, resolve_tile_planes
 
 
 class RandomGaussianNoise:
@@ -81,13 +81,13 @@ def load_crop_with_mask(path, input_channels=DEFAULT_INPUT_CHANNELS):
     reference (see `tile_container.py`)."""
     container_path, cell_id = container_and_cell(path)
     container = get_container(container_path)
-    require_marker_planes(container, container.entries[cell_id], input_channels)
+    planes = resolve_tile_planes(container, container.entries[cell_id], input_channels)
     img = container.read(cell_id)
     # Containers packed from the old per-cell tifs store channel-last.
-    if img.shape[-1] == 3:
+    if img.shape[-1] == 3 and "acquisition_channels" not in container.metadata:
         img = img.transpose(2, 0, 1)
 
-    intensities = [img[CHANNEL_PLANES[channel]] / 255.0 for channel in input_channels]
+    intensities = [img[plane] / 255.0 for plane in planes]
     valid = (img[MASK_PLANE] == 255).astype(np.float32)
     return np.stack([*intensities, valid], axis=0).astype(np.float32)
 

@@ -86,7 +86,7 @@ def test_train_and_predict_with_selected_markers(tmp_path, monkeypatch):
     torch.save(build_yeast_efficientnet(None, pretrained=False, input_channels=channels).state_dict(),
                backbone_path)
     output = tmp_path / "trained"
-    with pytest.raises(ValueError, match="starting backbone expects Brightfield, Original target"):
+    with pytest.raises(ValueError, match="starting backbone expects"):
         train_classifier(records, params=params, backbone_weights_path=backbone_path, output_dir=output)
     assert not output.exists()
     backbone_path.with_name("meta.json").write_text(json.dumps({"input_channels": list(channels)}))

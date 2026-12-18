@@ -41,15 +41,30 @@ def _ispin(value, minimum, maximum) -> QSpinBox:
 class _TrainingInputs(QGroupBox):
     def __init__(self, selected, on_changed):
         super().__init__("Input channels")
-        layout = QGridLayout(self)
+        self._layout = QGridLayout(self)
+        self._on_changed = on_changed
         self.checkboxes = {}
-        for index, (channel, label) in enumerate(CHANNEL_LABELS.items()):
+        self._labels = {}
+        self._defaults = ()
+        self.set_options(CHANNEL_LABELS, selected)
+
+    def set_options(self, labels, defaults):
+        if labels == self._labels and defaults == self._defaults:
+            return
+        previous = self.selected()
+        selected = set(defaults) if previous == self._defaults else set(previous) & labels.keys()
+        if not selected and previous:
+            selected = set(defaults)
+        self._defaults = tuple(defaults)
+        self._labels = dict(labels)
+        while self._layout.count():
+            self._layout.takeAt(0).widget().deleteLater()
+        self.checkboxes = {}
+        for index, (channel, label) in enumerate(labels.items()):
             box = QCheckBox(label)
             box.setChecked(channel in selected)
-            if channel in ("green", "magenta"):
-                box.setToolTip("Requires tiles exported with Add two marker projections.")
-            box.toggled.connect(on_changed)
-            layout.addWidget(box, index // 2, index % 2)
+            box.toggled.connect(self._on_changed)
+            self._layout.addWidget(box, index // 2, index % 2)
             self.checkboxes[channel] = box
 
     def selected(self):

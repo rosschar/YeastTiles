@@ -25,7 +25,7 @@ from qtpy.QtWidgets import (
 
 from yeastprep.core import project as project_core
 from yeastprep.core.combined_tiff import (
-    descriptor_label,
+    descriptor_labels,
     load_processed_channels,
     read_channel_descriptors,
     read_z_count,
@@ -33,7 +33,9 @@ from yeastprep.core.combined_tiff import (
 from yeastprep.core.deconvolve import (
     DeconvolveParams,
     psf_spacing_problem,
+    psf_wavelength,
     read_pixel_size_um,
+    sibling_psfs,
 )
 
 from .. import settings
@@ -73,6 +75,7 @@ class DeconvolvePage(QWidget):
         self._source_channels = {}
         self._output_channels = {}
         self._channel_labels = {}
+        self._channel_wavelengths = {}
         self._current_path = None
         self._pixel_size_um = None  # the shown file's, for the PSF spacing check
         self._n_z = None  # the shown file's summed z-slice count, for the background
@@ -192,12 +195,48 @@ class DeconvolvePage(QWidget):
         self.batch_runner.file_result.connect(self._on_batch_file_result)
         self.batch_runner.finished.connect(self._on_batch_finished)
 
-        self.psf_calculator_panel.psf_saved.connect(self.params_panel.set_psf_path)
+        self.psf_calculator_panel.psf_saved.connect(self._assign_calculated_psf)
+        self.params_panel.psf_chosen.connect(self._assign_sibling_psfs)
         self.psf_calculator_panel.fluorescence_channel.currentIndexChanged.connect(
             self._on_psf_calculator_channel_changed
         )
         self.params_panel.params_changed.connect(self._update_psf_target_spacing)
         self.params_panel.params_changed.connect(self._update_background_display)
+
+    def _assign_sibling_psfs(self, path):
+        channel = self.params_panel.preview_channel()
+        wavelength = psf_wavelength(path)
+        if wavelength is not None:
+            matching = [index for index, value in self._channel_wavelengths.items() if value == wavelength]
+            if matching:
+                channel = channel if channel in matching else matching[0]
+            elif channel in self._channel_wavelengths:
+                self.params_panel.assign_psfs({})
+                self.status_label.setText(f"No channel in this image matches the PSF's {wavelength:g} nm.")
+                return
+        self.params_panel.assign_psfs({channel: path}, replace=True)
+        if not Path(path).is_file():
+            return
+        try:
+            params = self.params_panel.params()
+            unassigned = {
+                index: wavelength for index, wavelength in self._channel_wavelengths.items()
+                if not params.psf_for_channel(index)
+            }
+            assigned, ambiguous = sibling_psfs(path, unassigned)
+        except OSError as exc:
+            self.status_label.setText(f"Could not check the PSF folder: {exc}")
+            return
+        self.params_panel.assign_psfs(assigned)
+        if ambiguous:
+            labels = ", ".join(self._channel_labels[index] for index in ambiguous)
+            self.status_label.setText(f"Multiple PSFs match {labels}. Select those files manually.")
+        elif assigned:
+            self.status_label.setText(f"Assigned {len(assigned)} matching PSF file(s).")
+
+    def _assign_calculated_psf(self, path):
+        self._on_psf_calculator_channel_changed()
+        self.params_panel.set_psf_path(path)
 
     def _on_psf_calculator_channel_changed(self, _index):
         raw_channel = self.psf_calculator_panel.fluorescence_channel.currentData()
@@ -237,6 +276,9 @@ class DeconvolvePage(QWidget):
     def _on_project_root_changed(self, root: str):
         self._clear_psf_source()
         config = project_core.load_project_config(root)
+        self.params_panel.set_params(
+            config.deconvolve_params if config else settings.get_default_deconvolve_params()
+        )
         override = config.deconvolve_source_stage if config else None
         self.source_combo.blockSignals(True)
         idx = self.source_combo.findData(override)
@@ -296,13 +338,7 @@ class DeconvolvePage(QWidget):
             descriptors = read_channel_descriptors(paths[0])
         except Exception:
             return
-        labels = {
-            index: descriptor_label(index, descriptor)
-            for index, descriptor in enumerate(descriptors)
-            if descriptor.role != "brightfield" and index != 0
-        }
-        self._channel_labels = labels
-        self.params_panel.set_available_channels(labels)
+        self._set_channel_options(descriptors)
 
     # ------------------------------------------------------------------
     # File selection -> live preview, or a saved-output inspect
@@ -423,14 +459,16 @@ class DeconvolvePage(QWidget):
         self._output_channels = (
             {} if output_channels is None else dict(enumerate(output_channels))
         )
-        labels = {
-            index: descriptor_label(index, descriptor)
-            for index, descriptor in enumerate(descriptors)
-            if descriptor.role != "brightfield" and index != 0
-        }
-        self._channel_labels = labels
-        self.params_panel.set_available_channels(labels)
+        self._set_channel_options(descriptors)
         self._sync_preview_channel()
+
+    def _set_channel_options(self, descriptors):
+        self._channel_labels = descriptor_labels(descriptors, fluorescence_only=True)
+        self._channel_wavelengths = {
+            index: descriptors[index].emission_nm for index in self._channel_labels
+            if descriptors[index].emission_nm is not None
+        }
+        self.params_panel.set_available_channels(self._channel_labels)
 
     def _sync_preview_channel(self):
         channel = self.params_panel.preview_channel()

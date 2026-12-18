@@ -1,11 +1,7 @@
-"""Per-channel display state for the thumbnail grid's compositor
-(``data/thumbnail_cache.py``'s ``composite_to_rgb``): flat color, blend
-mode, and opacity -- persisted to the annotation sidecar's
-``#channel_colors`` line -- plus visibility and an optional contrast
-override, which last only for the session. Pure data, no Qt.
-"""
+"""Per-channel display state for tile thumbnails and full-size previews."""
 
 from dataclasses import dataclass, replace
+import math
 
 from ..source_stack import MARKER_COLORS
 
@@ -25,8 +21,24 @@ class ChannelState:
 
     @property
     def colors(self):
-        """The persisted part: ``(color_hex, blend_mode, opacity)``."""
+        """Color fields from the legacy annotation header."""
         return (self.color_hex, self.blend_mode, self.opacity)
+
+    @classmethod
+    def from_saved(cls, values):
+        color, mode, opacity, visible, clim = values
+        limits = None if clim is None else tuple(map(float, clim))
+        if limits is not None and (
+            len(limits) != 2 or not all(map(math.isfinite, limits)) or limits[0] >= limits[1]
+        ):
+            raise ValueError("invalid contrast limits")
+        opacity = float(opacity)
+        if not math.isfinite(opacity) or mode not in (ADDITIVE, OVERLAY, OUTLINE):
+            raise ValueError("invalid channel blend settings")
+        return cls(color, mode, opacity, bool(visible), limits)
+
+    def to_saved(self):
+        return (*self.colors, self.visible, self.clim)
 
 
 # (color_hex, opacity) cycled through for new channels, blend mode always

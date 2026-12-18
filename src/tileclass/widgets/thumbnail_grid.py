@@ -68,6 +68,7 @@ class ThumbnailGridWidget(QWidget):
         self._annotations = {}  # path -> (label, color_hex, confidence)
 
         self._channel_state = None  # ChannelStateList, see set_channel_state
+        self._display_for_path = None
 
         self._pixmap_cache = {}  # path -> QPixmap
         self._decode_errors = {}  # path -> error message
@@ -120,6 +121,10 @@ class ThumbnailGridWidget(QWidget):
         (it's mutated in place, never replaced); any change recomposites."""
         self._channel_state = channel_state
         channel_state.subscribe(lambda _idx: self.invalidate_pixmaps())
+
+    def set_display_for_path(self, display_for_path):
+        self._display_for_path = display_for_path
+        self.invalidate_pixmaps()
         self.invalidate_pixmaps()
 
     def set_annotations(self, annotations):
@@ -180,7 +185,7 @@ class ThumbnailGridWidget(QWidget):
         if entry is None:
             return None
         plane, default_clims = entry
-        params = self._channel_params(default_clims)
+        params = self._channel_params(path, default_clims)
         return composite_to_rgb(plane, params)
 
     def rgb_for(self, path):
@@ -195,7 +200,7 @@ class ThumbnailGridWidget(QWidget):
         if path in self._visible_paths or path in self._decode_errors:
             self.decoded.emit(path)
         plane, default_clims = entry
-        return composite_to_rgb(plane, self._channel_params(default_clims))
+        return composite_to_rgb(plane, self._channel_params(path, default_clims))
 
     def close(self):
         self._worker.close()
@@ -364,7 +369,7 @@ class ThumbnailGridWidget(QWidget):
         if entry is None:
             return None
         plane, default_clims = entry
-        params = self._channel_params(default_clims)
+        params = self._channel_params(path, default_clims)
         rgb = composite_to_rgb(plane, params)
         h, w, _ = rgb.shape
         qimg = QImage(rgb.data, w, h, rgb.strides[0], QImage.Format_RGB888).copy()
@@ -377,10 +382,13 @@ class ThumbnailGridWidget(QWidget):
         self._pixmap_cache[path] = pixmap
         return pixmap
 
-    def _channel_params(self, default_clims):
+    def _channel_params(self, path, default_clims):
         params = []
+        display = self._display_for_path(path) if self._display_for_path is not None else None
         for c, default_clim in enumerate(default_clims):
-            if self._channel_state is not None and c < len(self._channel_state):
+            if display is not None:
+                state = display.get(c, default_channel_state(c))
+            elif self._channel_state is not None and c < len(self._channel_state):
                 state = self._channel_state[c]
             else:
                 state = default_channel_state(c)

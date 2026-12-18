@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import tifffile
 from pyvistra.io import load_image
+from tileclass.channel_metadata import wavelength_nm
 
 from .channels import ChannelSelection
 from .combined_tiff import ChannelDescriptor, write_processed_tiff
@@ -51,14 +52,6 @@ class LoadedVolume:
     processed_descriptors: tuple[ChannelDescriptor, ...] = field(default_factory=tuple)
 
 
-def _emission_nm(meta: dict) -> float | None:
-    value = meta.get("emission_wavelength")
-    try:
-        return None if value is None else float(value)
-    except (TypeError, ValueError):
-        return None
-
-
 def load_volume(path: Path, channels: ChannelSelection = DEFAULT_CHANNELS) -> LoadedVolume:
     """Load all raw channels and order them for the processed TIFF.
 
@@ -96,7 +89,7 @@ def load_volume(path: Path, channels: ChannelSelection = DEFAULT_CHANNELS) -> Lo
                     if output_index == 0
                     else "target" if output_index == 1 else "fluorescence"
                 ),
-                emission_nm=_emission_nm(channel_meta),
+                emission_nm=wavelength_nm(channel_meta.get("emission_wavelength")),
             )
         )
     img3d = processed_volumes[0]

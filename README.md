@@ -151,8 +151,11 @@ Pipeline, in order (see [design.md](design.md) for the full rationale):
    Confirm the sample RI and enter any missing values. The calculator's
    numerical axial spacing and grid settings can still be set independently.
    Selecting a fluorescence channel in the calculator also selects the matching
-   processed channel. Saving the PSF assigns it to that channel. Repeat for each
-   fluorescence channel you want to deconvolve, then run the batch once.
+   processed channel. When you select a PSF file, YeastPrep looks for PSFs for
+   the other emission wavelengths in the same folder. Use filenames such as
+   `psf_445nm.tif` and `psf_510nm.tif`. If several files match a channel, choose
+   one manually. Review the checked channels and PSF assignments before running
+   the batch.
 
 Reduced TIFFs created by older versions still contain only brightfield and
 the original target, so the processing pages can only list those two planes.
@@ -252,26 +255,22 @@ annotates them. Each container keeps its own annotation sidecar
 (`<fov>.txt` next to it), so passing several containers pools tiles from
 several experiments into one session.
 
-In **View → Colors**, select **Outline** on the mask channel (channel 3 in
-standard YeastPrep tiles) to show its perimeter while leaving the inside of
+In **View → Colors**, select **Outline** on **Segmentation mask**
+to show its perimeter while leaving the inside of
 the cell clear. **Additive** and **Overlay** show a filled mask. Use the
 channel checkboxes to control which planes are in the composite and the
-swatches to set each plane's color.
+swatches to set each plane's color. Visibility, color, contrast, opacity,
+and blend mode are saved automatically. The UMAP tile grid reads the same
+settings for each field.
 
-### Two markers and original Z slices
+### Acquisition channels and original Z slices
 
-In **Tile Generation**, turn on **Add two marker projections** and
-choose the green and magenta acquisition channels. Channel numbers start
-at 1. Export from your existing brightfield segmentation. The two
-sum projections are saved separately, cropped to the same cell window as
-the standard tile. In **View → Colors**, toggle either marker, brightfield,
-the original target, and the mask to make the composite you need. The
-existing checkpoint continues to use its original brightfield and target
-inputs.
-
-For newly reduced projects, marker tiles use the matching channel from the
-current processed stage, including its denoising and deconvolution. Older
-two-channel projects fall back to projecting the marker from the raw stack.
+**Tile Generation** exports every channel in the selected processing stage
+and the segmentation mask. Channels display their one-based acquisition
+number and emission wavelength where recorded. An older tile or reduced
+TIFF may lack this metadata. Re-export tiles from a multichannel TIFF to
+use all its channels, or rerun Data Reduction first if the TIFF still
+contains only two planes.
 
 To inspect features that are hard to see in a projection, right-click a tile,
 choose **View Full Size**, then **Inspect Original Z Stack**. Use the Z slider and
@@ -323,16 +322,12 @@ its predictions show a confidence and a dashed outline until you accept them
 confident predictions come first; Clear AI Predictions drops every
 unconfirmed prediction so a newer model can redo them.
 
-Training the classifier (supervised fine-tuning, and VICReg backbone
-pretraining) happens on yeastprep's Classifier Training page. In **Input
-channels**, choose any combination of **Brightfield**, **Original target**,
-**Green marker**, and **Magenta marker**. To train on the green and magenta
-markers, first export the training and inference tiles with both marker
-projections. The checkpoint records the selected channels and uses them
-for inference or embedding extraction. When starting from a VICReg
-backbone, use the same channels as the backbone or select **ImageNet
-weights** to start a new model. Checkpoints saved before the channel
-selector use brightfield and the original target.
+Training the classifier and pretraining the VICReg backbone happen on
+**Classifier Training**. In **Input channels**, choose any subset of the
+numbered channels available in the checked fields. The checkpoint records
+that selection for inference and UMAP embedding extraction. Choose
+**ImageNet weights** when starting with a different set of input channels.
+Older two-plane checkpoints still use their original inputs.
 
 On the Classify Tiles page, **Run Inference on Pool**
 scores every tile in the checked FOVs and saves the latest predictions in

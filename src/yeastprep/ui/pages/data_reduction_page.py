@@ -168,6 +168,9 @@ class DataReductionPage(QWidget):
 
         self.params_panel.params_changed.connect(self._on_params_or_channels_changed)
         self.params_panel.channels_changed.connect(self._on_params_or_channels_changed)
+        self.params_panel.channels_changed.connect(
+            lambda channels: self.rawstack_panel.set_brightfield_channel(channels.brightfield)
+        )
         self.params_panel.recompute_requested.connect(self._recompute_now)
         self.params_panel.save_defaults_requested.connect(self._save_project_defaults)
         self.params_panel.reset_defaults_requested.connect(self._reset_project_defaults)
@@ -226,6 +229,7 @@ class DataReductionPage(QWidget):
         # them. Now that roles are resolved, sync the persisted colors
         # explicitly rather than relying on that signal to have caught them.
         self._sync_channel_colormaps_to_settings()
+        self.rawstack_panel.set_brightfield_channel(self.params_panel.channels().brightfield)
 
         if self._try_load_saved_flatten_output(path):
             return

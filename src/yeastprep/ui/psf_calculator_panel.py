@@ -27,6 +27,7 @@ from qtpy.QtWidgets import (
 
 from tileclass.contrast import compute_percentile_clim
 from yeastprep.core.psf_calc import PSFCalcParams, compute_2d_psf, save_psf
+from tileclass.channel_metadata import channel_label
 from yeastprep.core.psf_metadata import read_psf_image_metadata
 
 from .common.background_task import BackgroundTask
@@ -285,8 +286,7 @@ class PSFCalculatorPanel(QWidget):
         combo.blockSignals(True)
         combo.clear()
         for channel in metadata.channels:
-            detail = f"{channel.emission_nm:g} nm" if channel.emission_nm is not None else "emission unavailable"
-            combo.addItem(f"{channel.index + 1} · {channel.name} ({detail})", channel)
+            combo.addItem(channel_label(channel.index, channel.emission_nm), channel)
         combo.blockSignals(False)
         combo.setEnabled(bool(metadata.channels))
 

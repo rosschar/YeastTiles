@@ -20,6 +20,8 @@ from pathlib import Path
 import numpy as np
 import tifffile
 
+from tileclass.channel_metadata import channel_labels
+
 # Channel order within the combined 2D output tiff -- the one place this
 # convention is defined. Segmentation (core/segmentation.py) only ever
 # reads BRIGHTFIELD_CHANNEL; denoise/deconvolve can read every plane, while
@@ -56,15 +58,12 @@ def default_channel_descriptors(n_channels: int) -> tuple[ChannelDescriptor, ...
     return tuple(descriptors)
 
 
-def descriptor_label(index: int, descriptor: ChannelDescriptor) -> str:
-    """Human-readable processed-channel label used by both processing pages."""
-    role = "brightfield" if descriptor.role == "brightfield" else descriptor.name
-    source = (
-        ""
-        if descriptor.source_index is None
-        else f"; acquisition channel {descriptor.source_index + 1}"
-    )
-    return f"Channel {index} ({role}{source})"
+def descriptor_labels(descriptors, *, fluorescence_only=False):
+    return channel_labels({
+        index: asdict(descriptor)
+        for index, descriptor in enumerate(descriptors)
+        if not fluorescence_only or descriptor.role != "brightfield"
+    })
 
 
 def combine_channels(brightfield: np.ndarray, target: np.ndarray) -> np.ndarray:

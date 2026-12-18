@@ -183,7 +183,10 @@ def _run_stage(
     return val_acc, per_class_acc
 
 
-def _init_model(num_classes, device, backbone_weights_path=None, *, input_channels=DEFAULT_INPUT_CHANNELS):
+def _init_model(
+    num_classes, device, backbone_weights_path=None, *, input_channels=DEFAULT_INPUT_CHANNELS,
+    tile_paths=(),
+):
     """Every run starts from a freshly initialized classifier head (see
     module docstring) -- never warm-started from whatever's currently
     deployed. Two starting points for the backbone itself:
@@ -198,7 +201,7 @@ def _init_model(num_classes, device, backbone_weights_path=None, *, input_channe
     import torch
 
     if backbone_weights_path is not None and Path(backbone_weights_path).exists():
-        require_matching_backbone(backbone_weights_path, input_channels)
+        require_matching_backbone(backbone_weights_path, input_channels, tile_paths)
         model = build_yeast_efficientnet(num_classes, pretrained=False, input_channels=input_channels)
         backbone_state = torch.load(backbone_weights_path, map_location=device)
         missing, unexpected = model.load_state_dict(backbone_state, strict=False)
@@ -373,6 +376,7 @@ def train_classifier(
     num_classes = len(categories)
     model = _init_model(
         num_classes, device, backbone_weights_path=backbone_weights_path, input_channels=input_channels,
+        tile_paths=train_paths,
     )
 
     weights = class_weights(train_labels, num_classes).to(device)

@@ -35,6 +35,7 @@ from qtpy.QtWidgets import (
 )
 
 from tileclass.checkpoint_import import import_checkpoint
+from tileclass.training.channels import tile_input_options
 from tileclass.training.vicreg import warm_start_overlap
 
 from yeastprep.core.classify import find_project_checkpoint, supervised_output_dir, vicreg_output_dir
@@ -90,9 +91,11 @@ class _TrainingTab(QWidget):
         self._dataset_refresh.busyChanged.connect(self.monitor_panel.dataset_stats.set_busy)
         self.monitor_panel.datasetTabActivated.connect(self.refresh_dataset_summary)
         pool.changed.connect(self.refresh_dataset_summary)
+        pool.changed.connect(self._refresh_input_channels)
         # Which checkpoints exist depends on the projects, not the checks.
         pool.projects_changed.connect(self._refresh_deploy_labels)
         self._refresh_deploy_labels()
+        self._refresh_input_channels()
 
     # ------------------------------------------------------------------
     # Subclass hooks
@@ -184,6 +187,10 @@ class _TrainingTab(QWidget):
     def refresh_dataset_summary(self):
         self._dataset_refresh.invalidate()
 
+    def _refresh_input_channels(self):
+        labels, defaults = tile_input_options(self.pool.checked_fov_dirs())
+        self.params_panel.input_channels.set_options(labels, defaults)
+
     def _latest_checkpoint(self) -> Path | None:
         """This session's last run, else a previous session's output in the
         first pooled project's session folder."""
@@ -216,6 +223,9 @@ class _TrainingTab(QWidget):
         data, paths = self._gather_training_data()
         if not data:
             QMessageBox.warning(self, "yeastprep", self.empty_message)
+            return
+        if not self.params_panel.input_channels.selected():
+            QMessageBox.warning(self, "yeastprep", "Choose at least one image channel.")
             return
 
         output_dir = self._output_dir(self.pool.roots()[0])

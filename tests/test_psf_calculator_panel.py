@@ -8,9 +8,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("pyvistra")
 
 from qtpy.QtCore import QEventLoop, QTimer  # noqa: E402
-from qtpy.QtWidgets import QApplication  # noqa: E402
+from qtpy.QtWidgets import QApplication, QWidget  # noqa: E402
 
 from yeastprep.core.channels import ChannelSelection  # noqa: E402
+from yeastprep.core.combined_tiff import ChannelDescriptor  # noqa: E402
+from yeastprep.core.deconvolve import DeconvolveParams  # noqa: E402
+from yeastprep.ui.pages import deconvolve_page  # noqa: E402
+from yeastprep.ui.project_tree_panel import ProjectTreePanel  # noqa: E402
 from yeastprep.core.psf_metadata import PSFChannel, PSFImageMetadata  # noqa: E402
 from yeastprep.ui import psf_calculator_panel  # noqa: E402
 
@@ -106,3 +110,27 @@ def test_switching_source_discards_previous_metadata_result(panel, tmp_path):
     assert panel.fill_metadata_btn.isEnabled()
     assert panel.fluorescence_channel.count() == 0
     assert panel.na.value() == pytest.approx(1.25)
+def test_selecting_one_psf_assigns_and_checks_matching_siblings(panel, tmp_path, monkeypatch):
+    monkeypatch.setattr(deconvolve_page, "DeconvolvePreviewPanel", QWidget)
+    tree = ProjectTreePanel()
+    page = deconvolve_page.DeconvolvePage(tree)
+    try:
+        page.params_panel.set_params(DeconvolveParams())
+        page._set_channel_options((
+            ChannelDescriptor(2, "BF", "brightfield"),
+            ChannelDescriptor(0, "Blue", "target", 445),
+            ChannelDescriptor(1, "Green", "fluorescence", 510),
+        ))
+        blue = tmp_path / "psf_445nm.tif"
+        green = tmp_path / "psf_510nm.tiff"
+        blue.touch()
+        green.touch()
+        page.params_panel.set_psf_path(str(blue))
+        params = page.params_panel.params()
+        assert params.channels == (1, 2)
+        assert params.psf_paths == {1: str(blue), 2: str(green)}
+    finally:
+        page.psf_calculator_panel.shutdown()
+        page.controller.shutdown()
+        page.batch_runner.shutdown()
+        tree.shutdown()

@@ -567,6 +567,7 @@ class ClassifyTilesPage(QWidget):
         window.destroyed.connect(
             lambda: self._embedding_viewer_windows.remove(window)
         )
+        window.destroyed.connect(self.embedding_explorer.refresh_from_disk)
 
     # ------------------------------------------------------------------
 

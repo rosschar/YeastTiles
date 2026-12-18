@@ -3,6 +3,7 @@
 writing into 03_deconvolved/.
 """
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -17,6 +18,35 @@ from .combined_tiff import (
     write_processed_tiff,
 )
 from .deconvolution import deconvolve
+
+_NM_TOKEN = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)[ _-]*nm(?![a-z])", re.IGNORECASE)
+
+
+def psf_wavelength(path):
+    stem = Path(path).stem
+    tokens = _NM_TOKEN.findall(stem)
+    if not tokens and "psf" in stem.lower():
+        tokens = re.findall(r"\d+(?:\.\d+)?", stem)
+    return float(tokens[0]) if len(tokens) == 1 else None
+
+
+def sibling_psfs(path, wavelengths):
+    """Match unique TIFF filenames to exact emission wavelengths in nm."""
+    matches = {}
+    for candidate in Path(path).parent.iterdir():
+        if candidate.suffix.lower() not in {".tif", ".tiff"} or not candidate.is_file():
+            continue
+        wavelength = psf_wavelength(candidate)
+        if wavelength is not None:
+            matches.setdefault(wavelength, []).append(str(candidate))
+    assigned, ambiguous = {}, []
+    for channel, wavelength in wavelengths.items():
+        candidates = matches.get(wavelength, [])
+        if len(candidates) == 1:
+            assigned[channel] = candidates[0]
+        elif len(candidates) > 1:
+            ambiguous.append(channel)
+    return assigned, ambiguous
 
 
 @dataclass
@@ -103,8 +133,8 @@ def effective_background(params: DeconvolveParams, n_z: int | None) -> float:
         return params.background
     if n_z is None:
         raise ValueError(
-            "This file doesn't record how many z-slices its target channel "
-            "sums, so the camera offset can't be scaled to it. Re-run Data "
+            "This file doesn't record how many z-slices were summed, so "
+            "the camera offset can't be scaled to it. Re-run Data "
             "Reduction, or set the camera offset to 0."
         )
     return params.background + params.camera_offset * n_z

@@ -256,6 +256,32 @@ def test_single_marker_vicreg_checkpoint_drives_embedding_inputs(tmp_path):
     assert embeddings.shape == (4, 1280) and np.isfinite(embeddings).all()
 
 
+def test_numbered_channels_train_vicreg_and_reload_for_embeddings(tmp_path):
+    import torch
+
+    inputs = ("channel_3", "channel_2", "channel_1")
+    container = tmp_path / "fov.tiles"
+    cells = []
+    for index in range(4):
+        tile = _synthetic_crop(index)
+        cells.append((f"cell{index}", index, np.concatenate((tile, tile[1:2, ::-1, :]))))
+    write_container(container, cells, metadata={"acquisition_channels": [
+        {"source_index": 1, "role": "brightfield"},
+        {"source_index": 0, "emission_nm": 445},
+        None,
+        {"source_index": 2, "emission_nm": 510},
+    ]})
+    paths = [str(container / cell[0]) for cell in cells]
+    start_path = tmp_path / "backbone.pth"
+    torch.save(build_yeast_efficientnet(None, pretrained=False, input_channels=inputs).state_dict(), start_path)
+    start_path.with_name("meta.json").write_text(json.dumps({"input_channels": list(inputs)}))
+    params = VICRegParams(epochs=1, batch_size=4, num_workers=0, proj_dim=32, input_channels=inputs)
+    result = pretrain_vicreg(paths, params, backbone_weights_path=start_path, output_dir=tmp_path / "trained")
+    loaded = load_backbone(result.weights_path, device=torch.device("cpu"))
+    assert loaded.input_channels == inputs
+    assert extract_embeddings(paths, loaded, torch.device("cpu")).shape == (4, 1280)
+
+
 def test_pretrain_vicreg_runs_and_saves_backbone(tmp_path, monkeypatch):
     weights_dir = tmp_path / "vicreg_weights"
     weights_path = weights_dir / "backbone.pth"

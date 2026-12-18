@@ -32,6 +32,7 @@ from torch.utils.data import DataLoader, Dataset
 from ..classifiers.device import select_device
 from .channels import (
     DEFAULT_INPUT_CHANNELS,
+    brightfield_input_index,
     backbone_input_channels,
     input_channel_names,
     require_matching_backbone,
@@ -129,10 +130,15 @@ class VICRegAugmentation:
        the tile *is* (a double into a single), not just how it looks.
     """
 
-    def __init__(self, crop_size=64, crop_scale=(0.6, 1.0), *, input_channels=DEFAULT_INPUT_CHANNELS):
+    def __init__(
+        self, crop_size=64, crop_scale=(0.6, 1.0), *, input_channels=DEFAULT_INPUT_CHANNELS,
+        brightfield_index=None,
+    ):
         import torchvision.transforms.v2 as T
 
-        self._brightfield_index = input_channels.index("brightfield") if "brightfield" in input_channels else None
+        self._brightfield_index = (
+            input_channels.index("brightfield") if "brightfield" in input_channels else brightfield_index
+        )
         bilinear = T.InterpolationMode.BILINEAR
         self._spatial = T.Compose(
             [
@@ -565,10 +571,15 @@ def pretrain_vicreg(
     if monitor:
         validate_tile_channels((path for path, _ in eval_records), input_channels)
     if backbone_weights_path is not None:
-        require_matching_backbone(backbone_weights_path, input_channels)
+        require_matching_backbone(backbone_weights_path, input_channels, paths)
 
     dataset = TileViewPairDataset(
-        paths, transform=VICRegAugmentation(input_channels=input_channels), input_channels=input_channels
+        paths,
+        transform=VICRegAugmentation(
+            input_channels=input_channels,
+            brightfield_index=brightfield_input_index(paths[0], input_channels),
+        ),
+        input_channels=input_channels,
     )
     random.seed(params.seed)
     torch.manual_seed(params.seed)

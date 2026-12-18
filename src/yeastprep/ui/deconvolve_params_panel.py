@@ -25,6 +25,7 @@ from yeastprep.core.deconvolve import DeconvolveParams, effective_background
 class DeconvolveParamsPanel(QWidget):
     params_changed = Signal(object)  # DeconvolveParams
     preview_channel_changed = Signal(int)
+    psf_chosen = Signal(str)
     recompute_requested = Signal()
     save_defaults_requested = Signal()
     reset_defaults_requested = Signal()
@@ -63,7 +64,7 @@ class DeconvolveParamsPanel(QWidget):
         psf_row = QHBoxLayout()
         self.psf_path_edit = QLineEdit()
         self.psf_path_edit.setPlaceholderText("(no PSF selected)")
-        self.psf_path_edit.editingFinished.connect(self._emit_params)
+        self.psf_path_edit.editingFinished.connect(self._accept_psf_path)
         psf_row.addWidget(self.psf_path_edit, 1)
         self.browse_psf_btn = QPushButton("Browse...")
         self.browse_psf_btn.clicked.connect(self._browse_psf)
@@ -111,8 +112,6 @@ class DeconvolveParamsPanel(QWidget):
         self.auto_recompute = QCheckBox("Auto-recompute on change")
         self.auto_recompute.setChecked(False)
         form.addRow(self.auto_recompute)
-
-        self.set_available_channels({1: "Channel 1 (target/fluorescence)"})
 
         return group
 
@@ -172,7 +171,7 @@ class DeconvolveParamsPanel(QWidget):
 
     def set_available_channels(self, labels: dict[int, str]):
         """Show every fluorescence plane available in the selected TIFF."""
-        old_available = set(self.channel_checks)
+        self._store_current_psf()
         old_selected = set(self._requested_channels)
         while self.channels_layout.count():
             item = self.channels_layout.takeAt(0)
@@ -181,7 +180,7 @@ class DeconvolveParamsPanel(QWidget):
         self.channel_checks = {}
         for channel, label in labels.items():
             check = QCheckBox(label)
-            check.setChecked(channel in old_selected or not old_available)
+            check.setChecked(channel in old_selected)
             check.toggled.connect(self._emit_params)
             self.channel_checks[channel] = check
             self.channels_layout.addWidget(check)
@@ -242,8 +241,25 @@ class DeconvolveParamsPanel(QWidget):
         freshly computed PSF is immediately usable here without a manual
         Browse step."""
         self.psf_path_edit.setText(path)
-        if self.preview_channel() is not None:
-            self._psf_paths[self.preview_channel()] = path
+        self._accept_psf_path()
+
+    def _accept_psf_path(self):
+        path = self.psf_path_edit.text().strip()
+        if path:
+            self.psf_chosen.emit(path)
+        else:
+            self._store_current_psf()
+        self._emit_params()
+
+    def assign_psfs(self, paths, *, replace=False):
+        """Fill missing PSFs or apply a user's explicit assignment."""
+        self._emitting = True
+        for channel, path in paths.items():
+            if channel in self.channel_checks and (replace or channel not in self._psf_paths):
+                self._psf_paths[channel] = path
+                self.channel_checks[channel].setChecked(True)
+        self.psf_path_edit.setText(self._psf_paths.get(self._current_channel, ""))
+        self._emitting = False
         self._emit_params()
 
     # ------------------------------------------------------------------
@@ -254,15 +270,13 @@ class DeconvolveParamsPanel(QWidget):
             self, "Select PSF tiff", start_dir, "TIFF (*.tif *.tiff)"
         )
         if path:
-            self.psf_path_edit.setText(path)
-            if self.preview_channel() is not None:
-                self._psf_paths[self.preview_channel()] = path
-            self._emit_params()
+            self.set_psf_path(path)
 
     def _emit_params(self, _value=None):
         if self._emitting:
             return
-        self._requested_channels = {
+        self._requested_channels.difference_update(self.channel_checks)
+        self._requested_channels.update(
             channel for channel, check in self.channel_checks.items() if check.isChecked()
-        }
+        )
         self.params_changed.emit(self.params())

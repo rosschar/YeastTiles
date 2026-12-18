@@ -33,7 +33,6 @@ from qtpy.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from tileclass.data.channel_state import ChannelStateList
 from tileclass.data.palette import category_color, readable_text_color
 from tileclass.tile_container import tile_display_name
 from tileclass.widgets.manage_categories_dialog import ManageCategoriesDialog
@@ -43,7 +42,6 @@ from .embedding_scatter_widget import UNLABELED_LABEL, EmbeddingScatterWidget
 
 NUMBER_KEY_CATEGORIES = 9  # matches the tile viewer's 1-9 keys
 _CATEGORY_COLUMNS = 3
-_N_TILE_CHANNELS = 3  # brightfield, target, mask -- see core/tiles.py
 _PREVIEW_PX = 160
 
 
@@ -94,7 +92,6 @@ class EmbeddingExplorerWidget(QWidget):
         self._category_colors: dict[str, str] = {}
         self._title = ""
 
-        self.channel_state = ChannelStateList(_N_TILE_CHANNELS)
         self._build_ui()
         self._wire_up()
 
@@ -161,7 +158,7 @@ class EmbeddingExplorerWidget(QWidget):
         self.grid = ThumbnailGridWidget()
         self.grid.set_tile_size(self.tile_size_slider.value())
         self.grid.set_show_info(False)
-        self.grid.set_channel_state(self.channel_state)
+        self.grid.set_display_for_path(self._display_for_path)
         grid_scroll = QScrollArea()
         grid_scroll.setWidgetResizable(True)
         grid_scroll.setWidget(self.grid)
@@ -214,7 +211,7 @@ class EmbeddingExplorerWidget(QWidget):
         self._title = "Backbone embeddings (UMAP)"
         if knn_acc is not None:
             self._title += f"  --  kNN accuracy at Evaluate: {knn_acc:.2f}"
-        self._seed_channel_colors()
+        self.grid.invalidate_pixmaps()
         self.grid.set_items([])
         self.grid.set_annotations({})
         self._refresh_categories()
@@ -262,6 +259,7 @@ class EmbeddingExplorerWidget(QWidget):
         if self._pooled is None:
             return
         self._pooled.reload()
+        self.grid.invalidate_pixmaps()
         confirmed = {
             os.path.normpath(path): category
             for path, category, confidence in self._pooled.tagged_items()
@@ -362,6 +360,9 @@ class EmbeddingExplorerWidget(QWidget):
             return (label != UNLABELED_LABEL, label, i)
 
         paths = [self._paths[i] for i in sorted(indices, key=key)]
+        if self._pooled is not None:
+            self._pooled.reload_selected(paths)
+            self.grid.invalidate_pixmaps()
         self.grid.set_items(paths)
         self._refresh_badges()
         self.grid.select_all()
@@ -391,16 +392,8 @@ class EmbeddingExplorerWidget(QWidget):
                 badges[p] = (tag, color, self._pooled.confidence(p))
         self.grid.set_annotations(badges)
 
-    def _seed_channel_colors(self):
-        """The pool's saved per-channel colors (the tile viewer's Colors
-        panel), so tiles look the same here as there."""
-        if self._pooled is None:
-            return
-        for idx, (color_hex, blend_mode, opacity) in self._pooled.channel_colors.items():
-            if idx < len(self.channel_state):
-                self.channel_state.set(
-                    idx, color_hex=color_hex, blend_mode=blend_mode, opacity=opacity
-                )
+    def _display_for_path(self, path):
+        return self._pooled.display_settings(path) if self._pooled is not None else {}
 
     # ------------------------------------------------------------------
     # Previews

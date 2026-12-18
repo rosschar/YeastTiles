@@ -22,7 +22,8 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from yeastprep.core.channels import ChannelSelection
+from tileclass.channel_metadata import channel_label
+from yeastprep.core.channels import ChannelSelection, is_brightfield_name
 from yeastprep.core.pipeline import MAX_CROP_BORDER_PERCENT, FlattenFieldParams
 
 
@@ -36,6 +37,7 @@ class ParamsPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._channels_meta: list[dict] = []
+        self._requested_channels = None
         self._emitting = False
 
         layout = QVBoxLayout(self)
@@ -124,7 +126,7 @@ class ParamsPanel(QWidget):
         return group
 
     def _build_channels_group(self) -> QGroupBox:
-        group = QGroupBox("Channel selection")
+        group = QGroupBox("Channels")
         form = QFormLayout(group)
 
         # Dropdowns listing the file's actual channels (by name/wavelength),
@@ -133,11 +135,12 @@ class ParamsPanel(QWidget):
         # instead of a silent (0, 0) default. See `set_channels_meta`.
         self.brightfield_channel = QComboBox()
         self.brightfield_channel.currentIndexChanged.connect(self._on_channel_edited)
-        form.addRow("Brightfield ch.", self.brightfield_channel)
+        form.addRow("Segmentation reference", self.brightfield_channel)
 
         self.target_channel = QComboBox()
         self.target_channel.currentIndexChanged.connect(self._on_channel_edited)
-        form.addRow("Target (DAPI) ch.", self.target_channel)
+        self.target_channel.setToolTip("Fluorescence input for older checkpoints. All channels are retained.")
+        form.addRow("Legacy model reference", self.target_channel)
 
         return group
 
@@ -194,9 +197,11 @@ class ParamsPanel(QWidget):
         )
 
     def set_channels(self, channels: ChannelSelection):
+        self._requested_channels = channels
         self._emitting = True
         self._set_combo_channel(self.brightfield_channel, channels.brightfield)
         self._set_combo_channel(self.target_channel, channels.projection)
+        self._refresh_channel_labels()
         self._emitting = False
 
     def set_scale(self, dz: float, dy: float, dx: float):
@@ -216,6 +221,9 @@ class ParamsPanel(QWidget):
 
         prev_bf = self.brightfield_channel.currentData()
         prev_tg = self.target_channel.currentData()
+        if self._requested_channels is not None:
+            prev_bf = self._requested_channels.brightfield
+            prev_tg = self._requested_channels.projection
 
         self._emitting = True
         for combo in (self.brightfield_channel, self.target_channel):
@@ -235,6 +243,7 @@ class ParamsPanel(QWidget):
         bf, tg = (prev_bf, prev_tg) if valid_prev else ((0, 1) if n >= 2 else (0, 0))
         self._set_combo_channel(self.brightfield_channel, bf)
         self._set_combo_channel(self.target_channel, tg)
+        self._refresh_channel_labels()
         self._emitting = False
 
     def is_auto_recompute(self) -> bool:
@@ -250,17 +259,26 @@ class ParamsPanel(QWidget):
     def _on_channel_edited(self, _index):
         if self._emitting:
             return
+        self._requested_channels = self.channels()
+        self._refresh_channel_labels()
         self.channels_changed.emit(self.channels())
 
-    def _channel_label(self, idx: int) -> str:
+    def _refresh_channel_labels(self):
+        brightfield = self.brightfield_channel.currentData()
+        for combo in (self.brightfield_channel, self.target_channel):
+            for index in range(combo.count()):
+                channel = combo.itemData(index)
+                combo.setItemText(index, self._channel_label(channel, brightfield))
+
+    def _channel_label(self, idx: int, brightfield=None) -> str:
         meta = self._channels_meta[idx] if idx < len(self._channels_meta) else {}
-        name = meta.get("name")
-        if name:
-            return f"{idx}: {name}"
-        wavelength = meta.get("emission_wavelength") or meta.get("excitation_wavelength")
-        if wavelength:
-            return f"{idx}: {float(wavelength):.0f}nm"
-        return f"Channel {idx}"
+        return channel_label(
+            idx, meta.get("emission_wavelength"),
+            brightfield=(
+                idx == brightfield if brightfield is not None
+                else is_brightfield_name(str(meta.get("name") or ""))
+            ),
+        )
 
     @staticmethod
     def _set_combo_channel(combo: QComboBox, channel_idx: int):
