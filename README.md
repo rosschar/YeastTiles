@@ -77,8 +77,8 @@ hand for an unusual machine:
 
 - `classification` -- torch, pyvistra/qtkit, scikit-learn, plotting.
 - `prep` -- cellpose, scipy/vispy (Segmentation).
-- `psf` -- `psfkit`, only for the PSF Calculator tab on the Deconvolve
-  page. Deconvolution itself just needs a PSF tiff file.
+- `psf` -- `psfkit`, for calculating 2D and 3D PSFs. Deconvolution
+  can also use existing PSF TIFFs.
 - `notebooks` -- jupyter.
 
 Without a profile, torch comes from plain PyPI (CUDA 13.0 on Linux
@@ -279,11 +279,15 @@ used for Cellpose and the tile grid.
   has already processed the stack.
 - Check **Denoise** for each channel you want denoised. The existing
   denoiser runs independently on each Z slice.
-- To deconvolve a fluorescence channel, select a calibrated 3D PSF
-  TIFF with the same Z and XY sampling as the image. The existing 2D PSF
-  Calculator produces a projected PSF for the 2D workflow. Supply a
-  volumetric PSF for this mode. Set the camera offset and background in
-  per-voxel units.
+- To calculate PSFs, click **Calculate 3D PSFs…**. YeastPrep reads the
+  stack's X, Y and Z pixel sizes and the emission wavelengths for its
+  fluorescence channels. Check the optical settings and enter any missing
+  values. Choose **Calculate and Save All 3D PSFs…** to write one calibrated
+  OME-TIFF per channel to a folder, or select one channel and use **Compute**
+  and **Save PSF As…**. Saved PSFs are assigned to their acquisition channels.
+- You can also select an existing 3D PSF TIFF with matching stack spacing.
+  Set the camera offset and background in per-voxel units. The Deconvolve
+  page's PSF Calculator still offers **Projected 2D PSF** for flattened images.
 
 Click **Segment & Save Selected**. Optional processing writes a
 lossless full-resolution stack to `00_processed_volumes/`. Segmentation

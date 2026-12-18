@@ -39,6 +39,14 @@ def sibling_psfs(path, wavelengths):
             continue
         wavelength = psf_wavelength(candidate)
         if wavelength is not None:
+            try:
+                with tifffile.TiffFile(candidate) as tif:
+                    series = tif.series[0]
+                    if "Z" in series.axes and series.shape[series.axes.index("Z")] > 1:
+                        continue
+            except (OSError, ValueError):
+                # Older PSF naming and file validation still run when selected.
+                pass
             matches.setdefault(wavelength, []).append(str(candidate))
     assigned, ambiguous = {}, []
     for channel, wavelength in wavelengths.items():

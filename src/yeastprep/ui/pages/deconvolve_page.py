@@ -238,7 +238,7 @@ class DeconvolvePage(QWidget):
         self._on_psf_calculator_channel_changed()
         self.params_panel.set_psf_path(path)
 
-    def _on_psf_calculator_channel_changed(self, _index):
+    def _on_psf_calculator_channel_changed(self, _index=None):
         raw_channel = self.psf_calculator_panel.fluorescence_channel.currentData()
         if raw_channel is None:
             return

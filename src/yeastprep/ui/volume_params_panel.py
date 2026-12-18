@@ -25,6 +25,9 @@ class VolumeParamsPanel(QGroupBox):
         self._channels = QGridLayout(rows)
         scroll.setWidget(rows)
         layout.addWidget(scroll)
+        self.calculate_psfs = QPushButton("Calculate 3D PSFs…")
+        self.calculate_psfs.setEnabled(False)
+        layout.addWidget(self.calculate_psfs)
 
         form = QFormLayout()
         self.offset = QDoubleSpinBox()
@@ -67,6 +70,10 @@ class VolumeParamsPanel(QGroupBox):
         if path:
             self._set_psf(channel, path)
 
+    def assign_calculated_psf(self, channel, path):
+        if channel in self._rows and self._rows[channel][1].isEnabled():
+            self._set_psf(channel, path)
+
     def _set_psf(self, channel, path):
         denoise, select, clear, _ = self._rows[channel]
         select.setText(Path(path).name if path else "3D PSF…")
@@ -80,13 +87,12 @@ class VolumeParamsPanel(QGroupBox):
             (index, descriptor.role, descriptor.emission_nm)
             for index, descriptor in enumerate(descriptors)
         )
-        self._rebuild_rows(
-            descriptor_labels(descriptors),
-            {i for i, descriptor in enumerate(descriptors) if descriptor.role != "brightfield"},
-            params,
-        )
+        fluorescence = {i for i, descriptor in enumerate(descriptors) if descriptor.role != "brightfield"}
+        self._rebuild_rows(descriptor_labels(descriptors), fluorescence, params)
+        self.calculate_psfs.setEnabled(bool(fluorescence))
 
     def set_params(self, params):
+        self.calculate_psfs.setEnabled(False)
         self._steps = params.steps
         self._signatures = params.signatures
         self.offset.setValue(params.camera_offset)

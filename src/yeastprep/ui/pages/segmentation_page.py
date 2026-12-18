@@ -15,6 +15,7 @@ from pathlib import Path
 from qtpy.QtCore import Signal
 from qtpy.QtWidgets import (
     QComboBox,
+    QDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -40,6 +41,7 @@ from ..common.batch_runner import BatchRunner
 from ..common.preview_source_label import PreviewSourceLabel
 from ..diagnostics.segmentation_preview_panel import SegmentationPreviewPanel
 from ..project_tree_panel import ProjectTreePanel
+from ..psf_calculator_panel import PSFCalculatorPanel
 from ..segmentation_params_panel import SegmentationParamsPanel
 from ..volume_params_panel import VolumeParamsPanel
 from ..worker import SegmentationBatchWorker, SegmentationController
@@ -175,6 +177,7 @@ class SegmentationPage(QWidget):
         self.direct_channel.currentIndexChanged.connect(self._queue_direct_preview)
         self.direct_z_view.currentIndexChanged.connect(self._queue_direct_preview)
         self.direct_slice.valueChanged.connect(self._queue_direct_preview)
+        self.volume_controls.calculate_psfs.clicked.connect(self._open_volume_psf_calculator)
 
     # ------------------------------------------------------------------
     # Source / project handling
@@ -268,6 +271,7 @@ class SegmentationPage(QWidget):
         self._queue_direct_preview()
 
     def _clear_direct_preview(self):
+        self.volume_controls.calculate_psfs.setEnabled(False)
         self._direct_source = None
         self._direct_request = None
         self._last_focal_slice = None
@@ -280,6 +284,7 @@ class SegmentationPage(QWidget):
         self.direct_slice.setEnabled(params.z_view == "slice")
         if self._direct_source is None:
             return
+        self.volume_controls.calculate_psfs.setEnabled(False)
         self._direct_request = (self._direct_source, params)
         self._last_focal_slice = None
         self.controller.invalidate()
@@ -318,6 +323,25 @@ class SegmentationPage(QWidget):
             self._start_direct_preview()
             return
         self.status_label.setText(f"Direct preview could not be read: {message}")
+
+    def _open_volume_psf_calculator(self):
+        if self._direct_source is None:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("3D PSF Calculator")
+        dialog.resize(850, 720)
+        panel = PSFCalculatorPanel(dialog, volume_only=True)
+        QVBoxLayout(dialog).addWidget(panel)
+        panel.set_image_metadata_source(
+            self.tree_panel.project_root(), self._direct_source, raw_pattern=self.tree_panel.raw_pattern(),
+        )
+        panel.psf_3d_saved.connect(self.volume_controls.assign_calculated_psf)
+        panel.load_metadata()
+        try:
+            dialog.exec_()
+        finally:
+            panel.shutdown()
+            dialog.deleteLater()
 
     def _set_current_focal_slice(self, focal_slice):
         self._last_focal_slice = focal_slice
