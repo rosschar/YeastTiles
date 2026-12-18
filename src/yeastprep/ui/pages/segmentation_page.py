@@ -15,6 +15,7 @@ from pathlib import Path
 from qtpy.QtCore import Signal
 from qtpy.QtWidgets import (
     QComboBox,
+    QDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -30,6 +31,7 @@ from yeastprep.core import project as project_core
 from yeastprep.core.stages import STAGE_RAW
 from yeastprep.core.combined_tiff import descriptor_labels, load_brightfield_channel, write_brightfield_tiff
 from yeastprep.core.direct_input import DirectInputParams, preview_direct_input
+from yeastprep.core.volume_processing import VolumeParams
 from yeastprep.core.fs_status import list_visible
 from yeastprep.core.segmentation import SegmentationParams, load_saved_masks, seg_npy_path
 
@@ -39,7 +41,9 @@ from ..common.batch_runner import BatchRunner
 from ..common.preview_source_label import PreviewSourceLabel
 from ..diagnostics.segmentation_preview_panel import SegmentationPreviewPanel
 from ..project_tree_panel import ProjectTreePanel
+from ..psf_calculator_panel import PSFCalculatorPanel
 from ..segmentation_params_panel import SegmentationParamsPanel
+from ..volume_params_panel import VolumeParamsPanel
 from ..worker import SegmentationBatchWorker, SegmentationController
 from .page_progress import PageProgress
 
@@ -83,6 +87,9 @@ class SegmentationPage(QWidget):
 
         self.segmentation_params_panel = SegmentationParamsPanel()
         left_layout.addWidget(self._build_direct_controls())
+        self.volume_controls = VolumeParamsPanel()
+        self.volume_controls.setVisible(False)
+        left_layout.addWidget(self.volume_controls)
         left_layout.addWidget(self.segmentation_params_panel)
         left_layout.addStretch(1)
 
@@ -170,18 +177,21 @@ class SegmentationPage(QWidget):
         self.direct_channel.currentIndexChanged.connect(self._queue_direct_preview)
         self.direct_z_view.currentIndexChanged.connect(self._queue_direct_preview)
         self.direct_slice.valueChanged.connect(self._queue_direct_preview)
+        self.volume_controls.calculate_psfs.clicked.connect(self._open_volume_psf_calculator)
 
     # ------------------------------------------------------------------
     # Source / project handling
 
     def _on_source_changed(self):
         stage = self.tree_panel.active_2d_stage()
-        self.direct_controls.setVisible(stage == project_core.STAGE_DIRECT)
+        self.direct_controls.setVisible(stage in (project_core.STAGE_DIRECT, project_core.STAGE_VOLUME))
+        self.volume_controls.setVisible(stage == project_core.STAGE_VOLUME)
         self._clear_direct_preview()
 
     def _on_project_root_changed(self, root: str):
         self._on_source_changed()
         config = project_core.load_project_config(root)
+        self.volume_controls.set_params(config.volume_params if config else VolumeParams())
         self._set_direct_params(config.direct_input_params if config else DirectInputParams())
         if config:
             self.segmentation_params_panel.set_params(config.segmentation_params)
@@ -261,6 +271,7 @@ class SegmentationPage(QWidget):
         self._queue_direct_preview()
 
     def _clear_direct_preview(self):
+        self.volume_controls.calculate_psfs.setEnabled(False)
         self._direct_source = None
         self._direct_request = None
         self._last_focal_slice = None
@@ -273,6 +284,7 @@ class SegmentationPage(QWidget):
         self.direct_slice.setEnabled(params.z_view == "slice")
         if self._direct_source is None:
             return
+        self.volume_controls.calculate_psfs.setEnabled(False)
         self._direct_request = (self._direct_source, params)
         self._last_focal_slice = None
         self.controller.invalidate()
@@ -300,13 +312,36 @@ class SegmentationPage(QWidget):
         self.direct_channel.setCurrentIndex(max(self.direct_channel.findData(params.channel), 0))
         self.direct_channel.blockSignals(False)
         self.direct_slice.setToolTip(f"Valid slices for this image: 1–{n_z}.")
+        if self.tree_panel.active_2d_stage() == project_core.STAGE_VOLUME:
+            self.volume_controls.set_channels(descriptors)
         self._show_preview(path, image)
+        if self.tree_panel.active_2d_stage() == project_core.STAGE_VOLUME:
+            self.status_label.setText("Source view. Optional processing runs when you segment the checked files.")
 
     def _on_direct_preview_failed(self, message):
         if self._running_direct_request != self._direct_request:
             self._start_direct_preview()
             return
         self.status_label.setText(f"Direct preview could not be read: {message}")
+
+    def _open_volume_psf_calculator(self):
+        if self._direct_source is None:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("3D PSF Calculator")
+        dialog.resize(850, 720)
+        panel = PSFCalculatorPanel(dialog, volume_only=True)
+        QVBoxLayout(dialog).addWidget(panel)
+        panel.set_image_metadata_source(
+            self.tree_panel.project_root(), self._direct_source, raw_pattern=self.tree_panel.raw_pattern(),
+        )
+        panel.psf_3d_saved.connect(self.volume_controls.assign_calculated_psf)
+        panel.load_metadata()
+        try:
+            dialog.exec_()
+        finally:
+            panel.shutdown()
+            dialog.deleteLater()
 
     def _set_current_focal_slice(self, focal_slice):
         self._last_focal_slice = focal_slice
@@ -348,6 +383,7 @@ class SegmentationPage(QWidget):
         config = project_core.load_project_config(root) or project_core.ProjectConfig()
         config.segmentation_params = self.segmentation_params_panel.params()
         config.direct_input_params = self._direct_params()
+        config.volume_params = self.volume_controls.params()
         project_core.save_project_config(root, config)
         self.status_label.setText("Saved as project defaults.")
 
@@ -358,13 +394,14 @@ class SegmentationPage(QWidget):
             config.segmentation_params if config else settings.get_default_segmentation_params()
         )
         self._set_direct_params(config.direct_input_params if config else DirectInputParams())
+        self.volume_controls.set_params(config.volume_params if config else VolumeParams())
 
     # ------------------------------------------------------------------
     # Batch segmentation
 
     def _checked_segmentation_inputs(self):
         stage = self.tree_panel.active_2d_stage()
-        if stage == project_core.STAGE_DIRECT and self.tree_panel.all_paths_for_stage(STAGE_RAW):
+        if stage in (project_core.STAGE_DIRECT, project_core.STAGE_VOLUME) and self.tree_panel.all_paths_for_stage(STAGE_RAW):
             return STAGE_RAW, self.tree_panel.checked_paths_for_stage(STAGE_RAW)
         return stage, self.tree_panel.checked_paths_for_stage(stage) if stage else []
 
@@ -394,19 +431,23 @@ class SegmentationPage(QWidget):
         self._source_stage = source_stage
         self._batch_root = self.tree_panel.project_root()
         self._batch_succeeded_stems = []
+        active_stage = self.tree_panel.active_2d_stage()
         direct_folder = (
-            self.tree_panel.project_paths().stage_dir(project_core.STAGE_DIRECT)
+            self.tree_panel.project_paths().stage_dir(active_stage)
             if source_stage == STAGE_RAW else None
         )
         direct_params = self._direct_params()
+        volume_params = self.volume_controls.params() if active_stage == project_core.STAGE_VOLUME else None
         if direct_folder is not None:
             config = project_core.load_project_config(self._batch_root) or project_core.ProjectConfig()
             config.direct_input_params = direct_params
+            if volume_params is not None:
+                config.volume_params = volume_params
             project_core.save_project_config(self._batch_root, config)
         self.batch_runner.start(
             SegmentationBatchWorker(
                 paths, self.segmentation_params_panel.params(),
-                direct_folder=direct_folder, direct_params=direct_params,
+                direct_folder=direct_folder, direct_params=direct_params, volume_params=volume_params,
             )
         )
         self._update_batch_button_state()

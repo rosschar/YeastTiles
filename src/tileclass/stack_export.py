@@ -17,8 +17,12 @@ from xml.etree import ElementTree
 import numpy as np
 import tifffile
 
-from .source_stack import cell_source_stack
+from .channel_metadata import tile_channel_layout
+from .data.annotations import TileAnnotations
+from .data.channel_state import default_channel_state
+from .source_stack import cell_processed_source, cell_source_stack
 from .tile_container import container_and_cell, get_container
+from .tile_mask import tile_mask
 
 _FIELD_CACHE_BYTES = 256 * 1024**2
 _SOURCE_METADATA = "source_metadata.json"
@@ -89,17 +93,31 @@ def _source_metadata(stack):
         xml = CziFile(stack.path).meta
         if xml is not None:
             metadata["czi_xml"] = ElementTree.tostring(xml, encoding="unicode")
+    elif suffix in {".tif", ".tiff"} and "processing" not in stack.metadata:
+        with tifffile.TiffFile(stack.path) as source:
+            if source.ome_metadata:
+                metadata["ome_xml"] = source.ome_metadata
+            if source.imagej_metadata:
+                metadata["imagej_header"] = source.imagej_metadata
     return metadata
 
 
-def _write_source_metadata(stack, output):
+def _acquisition_sidecars(path):
     originals = {}
     for suffix in ("_metadata.txt", "_full_metadata.txt"):
-        sidecar = stack.path.with_name(stack.path.stem + suffix)
+        sidecar = path.with_name(path.stem + suffix)
         if sidecar.is_file():
-            data = sidecar.read_bytes()
-            (output / sidecar.name).write_bytes(data)
-            originals[sidecar.name] = base64.b64encode(data).decode("ascii")
+            originals[sidecar.name] = base64.b64encode(sidecar.read_bytes()).decode("ascii")
+    return originals
+
+
+def _write_source_metadata(stack, output):
+    originals = _acquisition_sidecars(stack.path)
+    originals.update(stack.metadata.get("original_sidecars", {}))
+    for name, encoded in originals.items():
+        if Path(name).name != name or "\\" in name:
+            raise ValueError("The acquisition metadata has an invalid sidecar filename.")
+        (output / name).write_bytes(base64.b64decode(encoded, validate=True))
     record = {
         "source_file": stack.path.name,
         "source_shape_tzcyx": stack.proxy.shape,
@@ -128,7 +146,7 @@ def _positive_number(value):
     return number if math.isfinite(number) and number > 0 else None
 
 
-def _ome_metadata(stack, cell_id, origin, metadata_bundle):
+def _ome_metadata(stack, cell_id, origin, metadata_bundle, *, source, blackout, display):
     result = {
         "axes": "ZCYX",
         "Name": cell_id,
@@ -141,12 +159,16 @@ def _ome_metadata(stack, cell_id, origin, metadata_bundle):
                 "Source frame index": "0",
                 "Crop origin Y (px)": str(origin[0]),
                 "Crop origin X (px)": str(origin[1]),
+                "Export input": source,
+                "Blackout outside mask": "true" if blackout else "false",
+                "Viewer display settings (JSON)": json.dumps(display, ensure_ascii=False),
             },
         },
     }
-    for axis, value in zip("ZYX", stack.metadata.get("scale") or ()):
+    scale = stack.metadata.get("calibrated_scale", stack.metadata.get("scale") or ())
+    for axis, value in zip("ZYX", scale):
         size = _positive_number(value)
-        if size is not None:
+        if size is not None and (axis != "Z" or stack.n_z > 1):
             result[f"PhysicalSize{axis}"] = size
             result[f"PhysicalSize{axis}Unit"] = "µm"
 
@@ -155,6 +177,16 @@ def _ome_metadata(stack, cell_id, origin, metadata_bundle):
     for i in range(stack.n_channels):
         original = original_channels[i] if i < len(original_channels) else {}
         channel = {"Name": original.get("name") or f"Channel {i + 1}"}
+        colors = display["exported_planes"]
+        if str(i) in colors:
+            color = str(colors[str(i)]["color"]).removeprefix("#")
+            if len(color) == 6:
+                try:
+                    rgba = int(color, 16) << 8 | 255
+                except ValueError:
+                    pass
+                else:
+                    channel["Color"] = rgba if rgba < 2**31 else rgba - 2**32
         for source_key, ome_key in (
             ("excitation_wavelength", "ExcitationWavelength"),
             ("emission_wavelength", "EmissionWavelength"),
@@ -170,6 +202,51 @@ def _ome_metadata(stack, cell_id, origin, metadata_bundle):
     if timestamps and isinstance(timestamps[0], date):
         result["AcquisitionDate"] = timestamps[0].isoformat()
     return result
+
+
+def _viewer_display(container, stack, saved, source):
+    fields = tile_channel_layout(container.metadata)
+    recorded = {
+        index: state for index, state in saved.items() if index >= 0
+    }
+    mapped = {
+        descriptor["source_index"]: index
+        for index, descriptor in reversed(tuple(fields.items())) if descriptor.get("source_index") is not None
+    }
+
+    def display(index):
+        state = recorded.get(index, default_channel_state(index))
+        return {"color": state.color_hex, "visible": state.visible, "contrast": state.clim,
+                "opacity": state.opacity, "blend": state.blend_mode}
+
+    planes = {}
+    metadata_channels = stack.metadata.get("channels") or []
+    is_2d_stage = source == "processed" and "stage" in stack.metadata.get("processing", {})
+    for index in range(stack.n_channels):
+        if is_2d_stage:
+            descriptor = metadata_channels[index] if index < len(metadata_channels) else {}
+            slot = mapped.get(descriptor.get("source_index"))
+            if slot is None and index < len(fields):
+                slot = sorted(fields)[index]
+        else:
+            slot = mapped.get(index)
+        if slot is not None:
+            planes[str(index)] = display(slot)
+    return {
+        "exported_planes": planes,
+        "tile_planes": {str(index): display(index) for index in set(fields) | recorded.keys() | {2}},
+    }
+
+
+def _mask_crop(stack, container, cell_id, region):
+    mask = tile_mask(container.path / cell_id)
+    if mask is None:
+        raise ValueError(f"{cell_id}: the tile has no readable segmentation mask.")
+    centroid = container.entries[cell_id]["centroid"]
+    origin = tuple(round(center) - size // 2 + offset
+                   for center, size, offset in zip(centroid, mask.shape, stack.origin))
+    aligned = tuple(slice(axis.start - start, axis.stop - start) for axis, start in zip(region, origin))
+    return mask[aligned]
 
 
 def _crop_regions(stack, container, cell_ids):
@@ -216,13 +293,15 @@ def _read_crop_area(stack, regions, cancelled):
 
 def export_3d_tiles(
     directory, *, fovs=(), selected_paths=(), cancelled=lambda: False,
-    progress=lambda done, total: None,
+    progress=lambda done, total: None, source="raw", blackout=None,
 ):
     """Export one OME-TIFF per cell in the requested fields or selection.
 
     The new export folder groups TIFFs and a source metadata bundle by field.
     A finished tile is committed atomically. Cancellation keeps finished tiles.
     """
+    if source not in {"raw", "processed"}:
+        raise ValueError("Choose the original input or the processed source for export.")
     grouped = {Path(path).resolve(): None for path in fovs}
     selected = defaultdict(dict)
     for path in selected_paths:
@@ -257,7 +336,10 @@ def export_3d_tiles(
         stack = None
         before = done
         try:
-            stack = cell_source_stack(container)
+            stack = cell_source_stack(container) if source == "raw" else cell_processed_source(container)
+            annotations = TileAnnotations(str(container.path))
+            use_blackout = annotations.blackout if blackout is None else blackout
+            display = _viewer_display(container, stack, annotations.display_settings(), source)
             regions, errors = _crop_regions(stack, container, cell_ids)
             result.errors.extend(errors)
             if not regions:
@@ -277,11 +359,21 @@ def export_3d_tiles(
                             slice(axis.start - start, axis.stop - start)
                             for axis, start in zip(region, starts)
                         )
+                        crop = pixels[..., *relative]
+                        if use_blackout:
+                            try:
+                                mask = _mask_crop(stack, container, cell_id, region)
+                            except ValueError as exc:
+                                result.errors.append(str(exc))
+                                done += 1
+                                continue
+                            crop = np.where(mask, crop, np.zeros((), dtype=crop.dtype))
                         tifffile.imwrite(
-                            pending, pixels[..., *relative], ome=True, photometric="minisblack",
+                            pending, crop, ome=True, photometric="minisblack",
                             compression="zlib",
                             metadata=_ome_metadata(
-                                stack, cell_id, tuple(axis.start for axis in region), metadata_bundle
+                                stack, cell_id, tuple(axis.start for axis in region), metadata_bundle,
+                                source=source, blackout=use_blackout, display=display,
                             ),
                         )
                         pending.replace(output / f"{cell_id}_stack.ome.tif")

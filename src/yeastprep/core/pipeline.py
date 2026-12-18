@@ -6,7 +6,7 @@ intermediate diagnostics, not just the final files) and from the batch CLI
 (`core/cli.py`, which only needs `process_and_save`).
 """
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -250,6 +250,7 @@ def process_and_save(
             volume.scale,
             n_z=volume.projection3d.shape[0],
             descriptors=volume.processed_descriptors,
+            processing=[{"step": "data_reduction", "settings": asdict(params)}],
         )
 
         return ProcessResult(path=path, success=True, output_path=output_path)

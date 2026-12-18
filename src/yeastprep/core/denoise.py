@@ -35,6 +35,7 @@ from .combined_tiff import (
     BRIGHTFIELD_CHANNEL,
     TARGET_CHANNEL,
     read_processed_tiff,
+    read_processing,
     read_z_count,
     write_processed_tiff,
 )
@@ -226,6 +227,10 @@ def denoise_and_save(
             scale,
             n_z=read_z_count(path),
             descriptors=descriptors,
+            processing=[
+                *read_processing(output_path if output_path.exists() else path),
+                {"step": "denoise", "processed_planes_zero_based": sorted(selected), "steps": params.steps},
+            ],
         )
         return DenoiseProcessResult(path=path, success=True, output_path=output_path)
     except Exception as exc:

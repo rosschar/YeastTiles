@@ -8,7 +8,7 @@ the toolbar) to the selected tiles.
 
 from pathlib import Path
 
-from qtpy.QtCore import Qt
+from qtpy.QtCore import Qt, Signal
 from qtpy.QtGui import QAction, QImage, QKeySequence, QPixmap
 from qtpy.QtWidgets import (
     QApplication,
@@ -47,6 +47,8 @@ NUMBER_KEY_CATEGORIES = 9
 
 
 class MainWindow(QMainWindow):
+    blackout_changed = Signal()
+
     def __init__(self, folders, image_paths, tiles_per_page=96, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WA_DeleteOnClose)
@@ -222,6 +224,20 @@ class MainWindow(QMainWindow):
         self._colors_dock.raise_()
         self.colors_panel.refresh_ui()
 
+    def set_mask_blackout(self, enabled):
+        self.annotations.set_blackout(enabled)
+        self.thumbnail_grid.invalidate_pixmaps()
+        self.blackout_changed.emit()
+
+    def refresh_mask_blackout(self):
+        self.annotations.reload()
+        self.thumbnail_grid.invalidate_pixmaps()
+        if self.colors_panel is not None:
+            checkbox = self.colors_panel.blackout
+            checkbox.blockSignals(True)
+            checkbox.setChecked(self.annotations.all_blackout())
+            checkbox.blockSignals(False)
+
     def _on_selection_changed(self, paths):
         self.export_3d_selected_action.setEnabled(bool(paths))
         self._update_status()
@@ -274,6 +290,7 @@ class MainWindow(QMainWindow):
             dialog = RawCellDialog(
                 stack, centroid, tile[2], container.metadata.get("marker_channels", ()), parent=parent,
                 brightfield=tile_channel_layout(container.metadata)[0].get("source_index"),
+                blackout=self.annotations.blackout_for(path),
             )
         except Exception as exc:
             QMessageBox.warning(parent, "Original Z Stack", str(exc))
@@ -639,6 +656,7 @@ class MainWindow(QMainWindow):
         self.thumbnail_grid = ThumbnailGridWidget()
         self.thumbnail_grid.set_channel_state(self.channel_state)
         self.thumbnail_grid.set_display_for_path(self.annotations.display_settings)
+        self.thumbnail_grid.set_blackout_for_path(self.annotations.blackout_for)
         self.thumbnail_grid.set_tile_size(self.tile_size)
         self.thumbnail_grid.set_show_info(False)
         self.thumbnail_grid.selectionChanged.connect(self._on_selection_changed)
@@ -668,7 +686,7 @@ class MainWindow(QMainWindow):
     def _setup_menu(self):
         file_menu = self.menuBar().addMenu("&File")
         self.export_3d_selected_action = self._add_action(
-            file_menu, "Export Selected Cells as 3D TIFFs...", self._export_3d_selection
+            file_menu, "Export Selected Cells as TIFFs...", self._export_3d_selection
         )
         self.export_3d_selected_action.setEnabled(False)
 

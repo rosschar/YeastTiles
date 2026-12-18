@@ -24,11 +24,15 @@ from ..source_stack import MARKER_COLORS
 
 
 class RawCellDialog(QDialog):
-    def __init__(self, stack, centroid, mask, marker_channels=(), parent=None, *, brightfield=None):
+    def __init__(
+        self, stack, centroid, mask, marker_channels=(), parent=None, *, brightfield=None,
+        blackout=False,
+    ):
         super().__init__(parent)
         self.stack = stack
         self.centroid = centroid
         self.mask = mask
+        self.blackout = blackout
         self._plane = None
         self._clims = ()
         self._channels = []
@@ -118,6 +122,8 @@ class RawCellDialog(QDialog):
         ]
         params.append(((0, 255), (1.0, 0.18, 0.18), self.mask_visible.isChecked(), OUTLINE, 0.70))
         rgb = composite_to_rgb(self._plane, params)
+        if self.blackout:
+            rgb[self.mask == 0] = 0
         height, width, _ = rgb.shape
         image = QImage(rgb.data, width, height, rgb.strides[0], QImage.Format_RGB888).copy()
         pixmap = QPixmap.fromImage(image).scaled(336, 336, Qt.KeepAspectRatio, Qt.FastTransformation)

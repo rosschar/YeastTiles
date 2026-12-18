@@ -31,7 +31,7 @@ conceptual stage even though it produces no folder of its own.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -44,8 +44,10 @@ from .direct_input import DirectInputParams
 from .pipeline import DEFAULT_CHANNELS, FlattenFieldParams
 from .segmentation import SegmentationParams
 from .tiles import TileParams
+from .volume_processing import VolumeParams
 
 STAGE_DIRECT = "00_direct"
+STAGE_VOLUME = "00_volume_views"
 STAGE_REDUCED = "01_reduced"
 STAGE_DENOISED = "02_denoised"
 STAGE_DECONVOLVED = "03_deconvolved"
@@ -113,7 +115,7 @@ def resolve_2d_source(paths: ProjectPaths, override: str | None = None) -> Path 
     if nothing has been produced yet."""
     if override is not None:
         candidate = paths.stage_dir(override)
-        if override == STAGE_DIRECT:
+        if override in (STAGE_DIRECT, STAGE_VOLUME):
             return candidate  # explicitly selected, before the first direct segmentation
         return candidate if _has_tiffs(candidate) else None
     return upstream_2d_stage(paths, STAGE_PRIORITY)
@@ -264,6 +266,7 @@ class ProjectConfig:
     tile_params: TileParams = field(default_factory=TileParams)
     segmentation_source_stage: str | None = None
     direct_input_params: DirectInputParams = field(default_factory=DirectInputParams)
+    volume_params: VolumeParams = field(default_factory=VolumeParams)
     # Override for Deconvolve's own input stage (REDUCED or DENOISED) --
     # None means "auto: denoised if it ran, else reduced" (see
     # `resolve_deconvolve_source`). Separate from `segmentation_source_stage`
@@ -374,6 +377,8 @@ def _config_from_dict(data: dict) -> ProjectConfig:
     )
 
     direct = data.get("direct_input_params", {})
+    volume = data.get("volume_params", {})
+    volume_defaults = VolumeParams()
     return ProjectConfig(
         raw_pattern=data.get("raw_pattern", defaults.raw_pattern),
         channels=channels,
@@ -395,6 +400,15 @@ def _config_from_dict(data: dict) -> ProjectConfig:
             channel=int(direct["channel"]) if direct.get("channel") is not None else None,
             z_view=direct.get("z_view", "middle"),
             slice_number=int(direct.get("slice_number", 1)),
+        ),
+        volume_params=VolumeParams(
+            denoise_channels=tuple(int(index) for index in volume.get("denoise_channels", ())),
+            psf_paths=tuple((int(index), str(path)) for index, path in volume.get("psf_paths", ())),
+            signatures=tuple(tuple(signature) for signature in volume.get("signatures", ())),
+            steps=int(volume.get("steps", volume_defaults.steps)),
+            camera_offset=float(volume.get("camera_offset", volume_defaults.camera_offset)),
+            background=float(volume.get("background", volume_defaults.background)),
+            num_iter=int(volume.get("num_iter", volume_defaults.num_iter)),
         ),
         deconvolve_source_stage=data.get("deconvolve_source_stage"),
         stage_runs=data.get("stage_runs", {}),
@@ -480,6 +494,7 @@ def save_project_config(root, config: ProjectConfig):
             "z_view": config.direct_input_params.z_view,
             "slice_number": config.direct_input_params.slice_number,
         },
+        "volume_params": asdict(config.volume_params),
         "deconvolve_source_stage": config.deconvolve_source_stage,
         "stage_runs": config.stage_runs,
         "denoise_channels_done": {

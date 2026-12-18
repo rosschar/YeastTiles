@@ -8,6 +8,7 @@ import tempfile
 import numpy as np
 from pyvistra.io import load_image
 from tileclass.channel_metadata import wavelength_nm
+from tileclass.tiff_source import enrich_tiff_metadata, file_identity, open_volume
 
 from .channels import is_brightfield_name
 from .combined_tiff import ChannelDescriptor, read_direct_input, write_processed_tiff
@@ -20,11 +21,6 @@ class DirectInputParams:
     slice_number: int = 1  # one-based, applies only to z_view="slice"
 
 
-def _source_identity(path):
-    stat = path.stat()
-    return {"filename": path.name, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
-
-
 def _view_settings(params):
     settings = asdict(params)
     if params.z_view != "slice":
@@ -32,9 +28,14 @@ def _view_settings(params):
     return settings
 
 
-def _direct_view(path, params, *, reference_only=False):
-    image, metadata = load_image(str(path))
+def _direct_view(path, params, *, reference_only=False, saved_volume=False):
+    if saved_volume:
+        image, metadata = open_volume(path)
+    else:
+        image, metadata = load_image(str(path))
     try:
+        if not saved_volume:
+            metadata = enrich_tiff_metadata(path, metadata)
         if len(image.shape) != 5 or min(image.shape) < 1:
             raise ValueError("Expected image axes T, Z, C, Y, X.")
         _, n_z, n_channels, _, _ = image.shape
@@ -82,29 +83,40 @@ def _direct_view(path, params, *, reference_only=False):
         close = getattr(image, "close", None)
         if close is not None:
             close()
+        elif isinstance(image, np.memmap):
+            image._mmap.close()
 
 
 def preview_direct_input(path, params: DirectInputParams):
     return _direct_view(path, params, reference_only=True)
 
 
-def prepare_direct_input(path, folder, params: DirectInputParams) -> Path:
+def prepare_direct_input(
+    path, folder, params: DirectInputParams, *, volume_requested=False, volume_path=None,
+) -> Path:
     """Cache the chosen view beside its masks, with original pixel coordinates."""
     path = Path(path)
-    identity = _source_identity(path)
+    identity = file_identity(path)
+    volume = file_identity(volume_path) if volume_path is not None else None
     recipe = _view_settings(params)
     output = Path(folder) / f"{path.stem}.tiff"
     if output.exists():
         previous = read_direct_input(output) or {}
-        if previous.get("source") == identity and previous.get("view") == recipe:
+        if (
+            previous.get("source") == identity and previous.get("view") == recipe
+            and previous.get("volume_requested", False) == volume_requested
+            and previous.get("volume") == volume
+        ):
             return output
         raise ValueError(
             "This field already has a direct view from another source or Z/channel selection. "
             "Use a separate project copy to keep the existing masks and tiles associated with their view."
         )
 
-    planes, descriptors, scale, channel, z = _direct_view(path, params)
-    if _source_identity(path) != identity:
+    planes, descriptors, scale, channel, z = _direct_view(
+        volume_path or path, params, saved_volume=volume_path is not None,
+    )
+    if file_identity(path) != identity or (volume_path is not None and file_identity(volume_path) != volume):
         raise ValueError("The source changed while the view was being read. Retry with a stable file.")
     output.parent.mkdir(parents=True, exist_ok=True)
     # A temp file keeps an interrupted TIFF write out of the stage's file list.
@@ -117,6 +129,7 @@ def prepare_direct_input(path, folder, params: DirectInputParams) -> Path:
             direct_input={
                 "source": identity, "view": recipe,
                 "channel_index": channel, "z_index": z, "time_index": 0,
+                **({"volume_requested": True, "volume": volume} if volume_requested else {}),
             },
         )
         if output.exists():

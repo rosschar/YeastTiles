@@ -6,7 +6,10 @@ from dataclasses import dataclass
 from fnmatch import fnmatch
 from pathlib import Path
 
+import tifffile
+
 from tileclass.source_stack import RAW_EXTENSIONS
+from tileclass.tiff_source import tiff_metadata
 
 from .channels import is_brightfield_name
 
@@ -26,6 +29,14 @@ class PSFImageMetadata:
     immersion_ri: float | None
     pixel_xy_um: tuple[float, float] | None
     axial_range_um: float | None
+    pixel_z_um: float | None = None
+
+    @property
+    def spacing_zyx(self) -> tuple[float, float, float] | None:
+        if self.pixel_z_um is None or self.pixel_xy_um is None:
+            return None
+        dx, dy = self.pixel_xy_um
+        return self.pixel_z_um, dy, dx
 
 
 @dataclass(frozen=True)
@@ -52,9 +63,14 @@ def _single_number(values):
 
 
 def _original_path(project_root, stage_path, raw_pattern):
+    stage_path = Path(stage_path)
+    project_root = Path(project_root)
+    extensions = RAW_EXTENSIONS | {".tif", ".tiff"}
+    if stage_path.parent == project_root and stage_path.suffix.lower() in extensions and stage_path.is_file():
+        return stage_path
     matches = [
-        path for path in Path(project_root).iterdir()
-        if path.suffix.lower() in RAW_EXTENSIONS and path.stem == Path(stage_path).stem
+        path for path in project_root.iterdir()
+        if path.suffix.lower() in extensions and path.stem.removesuffix(".ome") == stage_path.stem.removesuffix(".ome")
         and path.is_file()
     ]
     preferred = [path for path in matches if fnmatch(path.name, raw_pattern)]
@@ -65,6 +81,34 @@ def _original_path(project_root, stage_path, raw_pattern):
     if not matches:
         raise ValueError(f"No original image found for {stem}. Open its YeastPrep project.")
     raise ValueError(f"Several original image files match {stem}. Check the project's raw format setting.")
+
+
+def _read_tiff(path):
+    from xml.etree import ElementTree
+
+    scale, channels = tiff_metadata(path)
+    na = ni = None
+    with tifffile.TiffFile(path) as tif:
+        series = tif.series[0]
+        sizes = dict(zip(series.axes, series.shape))
+        if tif.ome_metadata:
+            root = ElementTree.fromstring(tif.ome_metadata)
+            image = root.find("{*}Image")
+            settings = image.find("{*}ObjectiveSettings") if image is not None else None
+            instrument = image.find("{*}InstrumentRef") if image is not None else None
+            objectives = root.findall("{*}Instrument/{*}Objective")
+            if instrument is not None:
+                objectives = [
+                    obj for node in root.findall("{*}Instrument") if node.get("ID") == instrument.get("ID")
+                    for obj in node.findall("{*}Objective")
+                ]
+            if settings is not None:
+                ni = _positive(settings.get("RefractiveIndex"))
+                objectives = [obj for obj in objectives if obj.get("ID") == settings.get("ID")]
+            if len(objectives) == 1:
+                na = _positive(objectives[0].get("LensNA"))
+    return _Acquisition(channels or [{} for _ in range(sizes.get("C", 1))],
+                        scale, sizes.get("Z", 1), na, ni)
 
 
 def _read_ims(path):
@@ -172,7 +216,8 @@ def _sidecar_optics(path):
 def read_psf_image_metadata(project_root, stage_path, raw_pattern="*.ims", brightfield=None):
     """Resolve the opened field's raw image and read its settings without loading a volume."""
     source = _original_path(project_root, stage_path, raw_pattern)
-    readers = {".ims": _read_ims, ".czi": _read_czi, ".nd2": _read_nd2}
+    readers = {".ims": _read_ims, ".czi": _read_czi, ".nd2": _read_nd2,
+               ".tif": _read_tiff, ".tiff": _read_tiff}
     acquisition = readers[source.suffix.lower()](source)
     sidecar_na, sidecar_ni, sidecar_range = _sidecar_optics(source)
     dz, dy, dx = (_positive(value) for value in acquisition.scale)
@@ -190,4 +235,5 @@ def read_psf_image_metadata(project_root, stage_path, raw_pattern="*.ims", brigh
         immersion_ri=acquisition.immersion_ri or sidecar_ni,
         pixel_xy_um=(dx, dy) if dx and dy else None,
         axial_range_um=sidecar_range or axial_span,
+        pixel_z_um=dz if acquisition.n_z > 1 else None,
     )

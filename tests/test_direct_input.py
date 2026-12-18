@@ -10,7 +10,7 @@ from tileclass.training.channels import tile_input_options
 from tileclass.training.dataset import load_masked_crop
 from yeastprep.core.combined_tiff import load_brightfield_channel, read_direct_input, read_processed_tiff
 from yeastprep.core.direct_input import DirectInputParams, prepare_direct_input, preview_direct_input
-from yeastprep.core.project import ProjectConfig, ProjectPaths, STAGE_DIRECT, resolve_2d_source
+from yeastprep.core.project import ProjectConfig, ProjectPaths, STAGE_DIRECT, STAGE_VOLUME, resolve_2d_source
 from yeastprep.core.segmentation import SegmentProcessResult, seg_npy_path
 from yeastprep.core.stages import STAGE_RAW
 from yeastprep.core.tiles import TileParams, export_tiles
@@ -105,7 +105,8 @@ def test_direct_mode_is_explicit_and_configuration_round_trips(tmp_path):
     assert snapshot.stages[STAGE_RAW].leaves[0].path == str(source)
 
 
-def test_direct_segmentation_page_routes_and_honors_raw_checkboxes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stage", [STAGE_DIRECT, STAGE_VOLUME])
+def test_direct_segmentation_page_routes_and_honors_raw_checkboxes(tmp_path, monkeypatch, stage):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from qtpy.QtCore import QEventLoop, Qt, QTimer
     from qtpy.QtWidgets import QApplication, QWidget
@@ -135,7 +136,7 @@ def test_direct_segmentation_page_routes_and_honors_raw_checkboxes(tmp_path, mon
     monkeypatch.setattr(segmentation_page, "SegmentationPreviewPanel", StubPreview)
     source = tmp_path / "field.tiff"
     save_tiff(source, np.ones((8, 8), dtype=np.uint16), input_axes="YX")
-    save_project_config(tmp_path, ProjectConfig(raw_pattern="*.tiff", segmentation_source_stage=STAGE_DIRECT))
+    save_project_config(tmp_path, ProjectConfig(raw_pattern="*.tiff", segmentation_source_stage=stage))
     tree = ProjectTreePanel()
     page = segmentation_page.SegmentationPage(tree)
     try:
@@ -146,6 +147,7 @@ def test_direct_segmentation_page_routes_and_honors_raw_checkboxes(tmp_path, mon
         page.load_selection(STAGE_RAW, str(source), action.mode)
         wait_until(lambda: page._last_focal_slice is not None)
         assert page.direct_channel.itemText(1).startswith("Channel 1:")
+        assert page.volume_controls.isHidden() == (stage == STAGE_DIRECT)
         assert page.segment_btn.isEnabled()
         tree._stage_items[STAGE_RAW].child(0).setCheckState(0, Qt.Unchecked)
         assert not page.segment_btn.isEnabled()

@@ -44,6 +44,7 @@ _PRODUCER_ACTION = {
 
 _PREVIEWABLE_STAGES = (
     project_core.STAGE_DIRECT,
+    project_core.STAGE_VOLUME,
     project_core.STAGE_REDUCED,
     project_core.STAGE_DENOISED,
     project_core.STAGE_DECONVOLVED,
@@ -73,6 +74,8 @@ def actions_for_selection(stage: str, path: str, tree_panel: ProjectTreePanel) -
     if stage == stages_core.STAGE_RAW:
         if tree_panel.segmentation_source_override() == project_core.STAGE_DIRECT:
             return [Action("Preview direct segmentation", "segmentation", "direct")]
+        if tree_panel.segmentation_source_override() == project_core.STAGE_VOLUME:
+            return [Action("Set up 3D segmentation", "segmentation", "direct")]
         return [Action("Reduce this file", "data_reduction", "live")]
 
     paths = tree_panel.project_paths()

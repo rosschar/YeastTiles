@@ -9,14 +9,17 @@ pytest.importorskip("pyvistra")
 
 from qtpy.QtCore import QEventLoop, QTimer  # noqa: E402
 from qtpy.QtWidgets import QApplication, QWidget  # noqa: E402
+import numpy as np  # noqa: E402
 
 from yeastprep.core.channels import ChannelSelection  # noqa: E402
 from yeastprep.core.combined_tiff import ChannelDescriptor  # noqa: E402
-from yeastprep.core.deconvolve import DeconvolveParams  # noqa: E402
+from yeastprep.core.deconvolve import DeconvolveParams, sibling_psfs  # noqa: E402
+from yeastprep.core.volume_processing import _psf_for_volume  # noqa: E402
 from yeastprep.ui.pages import deconvolve_page  # noqa: E402
 from yeastprep.ui.project_tree_panel import ProjectTreePanel  # noqa: E402
 from yeastprep.core.psf_metadata import PSFChannel, PSFImageMetadata  # noqa: E402
 from yeastprep.ui import psf_calculator_panel  # noqa: E402
+from yeastprep.ui.volume_params_panel import VolumeParamsPanel  # noqa: E402
 
 
 @pytest.fixture
@@ -110,6 +113,64 @@ def test_switching_source_discards_previous_metadata_result(panel, tmp_path):
     assert panel.fill_metadata_btn.isEnabled()
     assert panel.fluorescence_channel.count() == 0
     assert panel.na.value() == pytest.approx(1.25)
+
+
+def test_save_all_volume_psfs_matches_stack_and_routes_by_acquisition_channel(panel, tmp_path, monkeypatch):
+    pytest.importorskip("psfkit")
+    original = tmp_path / "field.ome.tif"
+    spacing = (0.23, 0.11, 0.094)
+    panel.set_target_spacing(0.048)
+    panel.set_image_metadata_source(tmp_path, original)
+    panel._requested_source = panel._metadata_source
+    panel.output_mode.setCurrentIndex(1)
+    panel._metadata_loaded(PSFImageMetadata(
+        original, (PSFChannel(1, "Blue", 445), PSFChannel(2, "Green", 529)),
+        na=1.3, immersion_ri=1.515, pixel_xy_um=(spacing[2], spacing[1]),
+        axial_range_um=0.8, pixel_z_um=spacing[0],
+    ))
+    panel.nxy.setValue(16)
+    assert not panel.dxy.isEnabled() and not panel.dz.isEnabled()
+    monkeypatch.setattr(psf_calculator_panel.QFileDialog, "getExistingDirectory", lambda *_: str(tmp_path))
+    volume = VolumeParamsPanel()
+    volume.set_channels((
+        ChannelDescriptor(0, "Brightfield", "brightfield"),
+        ChannelDescriptor(1, "Blue", "fluorescence", 445),
+        ChannelDescriptor(2, "Green", "fluorescence", 529),
+    ))
+    panel.psf_3d_saved.connect(volume.assign_calculated_psf)
+    projected = []
+    panel.psf_saved.connect(projected.append)
+
+    loop = QEventLoop()
+    timer = QTimer()
+    timer.setSingleShot(True)
+    timer.timeout.connect(loop.quit)
+    panel._volume_task.succeeded.connect(loop.quit)
+    panel._volume_task.failed.connect(loop.quit)
+    timer.start(10000)
+    panel.save_all_btn.click()
+    loop.exec_()
+    assert timer.isActive()
+    timer.stop()
+
+    blue = tmp_path / "field_psf_ch02_445nm_3d.ome.tif"
+    green = tmp_path / "field_psf_ch03_529nm_3d.ome.tif"
+    assert volume.params().psf_paths == ((1, str(blue)), (2, str(green)))
+    assert not projected
+    blue_psf, green_psf = (_psf_for_volume(path, spacing) for path in (blue, green))
+    assert blue_psf.shape == green_psf.shape == (5, 17, 17)
+    assert blue_psf.sum() == pytest.approx(1)
+    assert green_psf.sum() == pytest.approx(1)
+    assert not np.allclose(blue_psf, green_psf)
+
+    projected_path = tmp_path / "psf_529nm.tif"
+    psf_calculator_panel.save_psf(projected_path, green_psf.sum(axis=0, keepdims=True), (0.1, 0.048, 0.048))
+    assert sibling_psfs(projected_path, {1: 445, 2: 529}) == ({2: str(projected_path)}, [])
+    panel.output_mode.setCurrentIndex(0)
+    assert panel.dxy_match.isEnabled() and panel.dz.isEnabled()
+    assert panel.dxy.value() == pytest.approx(0.048)
+
+
 def test_selecting_one_psf_assigns_and_checks_matching_siblings(panel, tmp_path, monkeypatch):
     monkeypatch.setattr(deconvolve_page, "DeconvolvePreviewPanel", QWidget)
     tree = ProjectTreePanel()

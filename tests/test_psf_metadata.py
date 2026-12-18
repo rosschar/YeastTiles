@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+import tifffile
 
 from yeastprep.core.psf_metadata import PSFChannel, read_psf_image_metadata
 
@@ -53,6 +54,7 @@ def test_ims_uses_same_stem_source_header_and_scope_sidecar(tmp_path):
     assert metadata.na == pytest.approx(1.42)
     assert metadata.immersion_ri == pytest.approx(1.518)
     assert metadata.pixel_xy_um == pytest.approx((0.1015, 0.1015))
+    assert metadata.spacing_zyx == pytest.approx((0.375, 0.1015, 0.1015))
     assert metadata.axial_range_um == pytest.approx(6.0)
 
 
@@ -70,6 +72,7 @@ def test_missing_and_conflicting_values_remain_missing(tmp_path):
     assert metadata.na is None
     assert metadata.immersion_ri is None
     assert metadata.pixel_xy_um is None
+    assert metadata.spacing_zyx is None
     assert metadata.axial_range_um is None
 
 
@@ -77,3 +80,19 @@ def test_does_not_use_unrelated_acquisition(tmp_path):
     (tmp_path / "other_field.ims").touch()
     with pytest.raises(ValueError, match="No original image"):
         read_psf_image_metadata(tmp_path, "field.tiff")
+
+
+def test_ome_tiff_psf_metadata_preserves_anisotropic_sampling(tmp_path):
+    raw = tmp_path / "field.ome.tif"
+    tifffile.imwrite(
+        raw, np.zeros((4, 3, 8, 8), dtype=np.uint16), ome=True, photometric="minisblack",
+        metadata={
+            "axes": "ZCYX", "PhysicalSizeX": 0.094, "PhysicalSizeY": 0.11,
+            "PhysicalSizeZ": 230, "PhysicalSizeZUnit": "nm",
+            "Channel": {"Name": ["Brightfield", "Blue", "Green"],
+                        "EmissionWavelength": [None, 445, 529]},
+        },
+    )
+    metadata = read_psf_image_metadata(tmp_path, raw)
+    assert metadata.channels == (PSFChannel(1, "Blue", 445), PSFChannel(2, "Green", 529))
+    assert metadata.spacing_zyx == pytest.approx((0.23, 0.11, 0.094))
