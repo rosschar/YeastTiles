@@ -40,10 +40,12 @@ from .combined_tiff import CELLPOSE_GUI_SUBDIR
 from .deconvolve import DeconvolveParams
 from .denoise import DenoiseParams
 from .fs_status import is_hidden, list_visible
+from .direct_input import DirectInputParams
 from .pipeline import DEFAULT_CHANNELS, FlattenFieldParams
 from .segmentation import SegmentationParams
 from .tiles import TileParams
 
+STAGE_DIRECT = "00_direct"
 STAGE_REDUCED = "01_reduced"
 STAGE_DENOISED = "02_denoised"
 STAGE_DECONVOLVED = "03_deconvolved"
@@ -111,6 +113,8 @@ def resolve_2d_source(paths: ProjectPaths, override: str | None = None) -> Path 
     if nothing has been produced yet."""
     if override is not None:
         candidate = paths.stage_dir(override)
+        if override == STAGE_DIRECT:
+            return candidate  # explicitly selected, before the first direct segmentation
         return candidate if _has_tiffs(candidate) else None
     return upstream_2d_stage(paths, STAGE_PRIORITY)
 
@@ -259,6 +263,7 @@ class ProjectConfig:
     segmentation_params: SegmentationParams = field(default_factory=SegmentationParams)
     tile_params: TileParams = field(default_factory=TileParams)
     segmentation_source_stage: str | None = None
+    direct_input_params: DirectInputParams = field(default_factory=DirectInputParams)
     # Override for Deconvolve's own input stage (REDUCED or DENOISED) --
     # None means "auto: denoised if it ran, else reduced" (see
     # `resolve_deconvolve_source`). Separate from `segmentation_source_stage`
@@ -368,6 +373,7 @@ def _config_from_dict(data: dict) -> ProjectConfig:
         else defaults.channels
     )
 
+    direct = data.get("direct_input_params", {})
     return ProjectConfig(
         raw_pattern=data.get("raw_pattern", defaults.raw_pattern),
         channels=channels,
@@ -385,6 +391,11 @@ def _config_from_dict(data: dict) -> ProjectConfig:
         ),
         tile_params=_tile_params_from_dict(data.get("tile_params", {}), defaults.tile_params),
         segmentation_source_stage=data.get("segmentation_source_stage"),
+        direct_input_params=DirectInputParams(
+            channel=int(direct["channel"]) if direct.get("channel") is not None else None,
+            z_view=direct.get("z_view", "middle"),
+            slice_number=int(direct.get("slice_number", 1)),
+        ),
         deconvolve_source_stage=data.get("deconvolve_source_stage"),
         stage_runs=data.get("stage_runs", {}),
         denoise_channels_done={
@@ -464,6 +475,11 @@ def save_project_config(root, config: ProjectConfig):
             "contrast_hi_pct": config.tile_params.contrast_hi_pct,
         },
         "segmentation_source_stage": config.segmentation_source_stage,
+        "direct_input_params": {
+            "channel": config.direct_input_params.channel,
+            "z_view": config.direct_input_params.z_view,
+            "slice_number": config.direct_input_params.slice_number,
+        },
         "deconvolve_source_stage": config.deconvolve_source_stage,
         "stage_runs": config.stage_runs,
         "denoise_channels_done": {

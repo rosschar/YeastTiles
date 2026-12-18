@@ -25,7 +25,7 @@ from tileclass.data.annotations import TileAnnotations
 from tileclass.source_stack import axis_slices, open_source_stack
 from tileclass.tile_container import TileContainer, write_container
 
-from .combined_tiff import read_processed_tiff
+from .combined_tiff import read_direct_input, read_processed_tiff
 from .fs_status import dir_has_files
 from .segmentation import load_saved_masks, seg_npy_path
 
@@ -185,7 +185,10 @@ def export_tiles(
             )
 
         processed_channels, _, descriptors = read_processed_tiff(path)
-        brightfield, target = processed_channels[:2]
+        brightfield = processed_channels[0]
+        # Preserve mask plane 2 for existing tile viewers and models. For
+        # single-channel sources plane 1 is padding and has no descriptor.
+        target = processed_channels[1] if len(processed_channels) > 1 else np.zeros_like(brightfield)
         if masks.shape != brightfield.shape:
             return TileExportResult(
                 path=path,
@@ -199,9 +202,21 @@ def export_tiles(
         fov_id = path.stem
         container_path = out_dir / f"{fov_id}.tiles"
         extra_projections = list(processed_channels[2:])
-        tile_descriptors = [asdict(descriptors[0]), asdict(descriptors[1]), None]
+        tile_descriptors = [
+            asdict(descriptors[0]), asdict(descriptors[1]) if len(descriptors) > 1 else None, None,
+        ]
         tile_descriptors.extend(asdict(descriptor) for descriptor in descriptors[2:])
         metadata = {"field_shape": list(masks.shape), "acquisition_channels": tile_descriptors}
+        direct_input = read_direct_input(path)
+        if container_path.exists():
+            previous_source = TileContainer(container_path).metadata.get("direct_input")
+            if previous_source != direct_input:
+                raise ValueError(
+                    "Existing tiles for this field were exported from a different source view. "
+                    "Use a separate project copy for the new view."
+                )
+        if direct_input is not None:
+            metadata.update(direct_input=direct_input, raw_filename=direct_input["source"]["filename"])
         # Compatibility for callers exporting the old two explicitly selected projections.
         if marker_channels is not None:
             stack = open_source_stack(path.parent.parent, fov_id, masks.shape)

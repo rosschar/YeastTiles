@@ -33,6 +33,7 @@ TARGET_CHANNEL = 1
 # not a nested list of dictionaries. Files written before multichannel support
 # have no key and are interpreted as the legacy brightfield/target pair.
 CHANNELS_KEY = "yeastprep_channels"
+DIRECT_INPUT_KEY = "yeastprep_direct_input"
 
 
 @dataclass(frozen=True)
@@ -87,8 +88,8 @@ def combine_channels(brightfield: np.ndarray, target: np.ndarray) -> np.ndarray:
 def combine_processed_channels(channels) -> np.ndarray:
     """Stack any number of equally-sized processed 2D planes."""
     arrays = [np.asarray(channel) for channel in channels]
-    if len(arrays) < 2:
-        raise ValueError("a processed TIFF requires brightfield and at least one fluorescence channel")
+    if not arrays:
+        raise ValueError("a stage TIFF requires at least one image channel")
     if any(array.ndim != 2 for array in arrays):
         raise ValueError("every processed channel must be a 2D image")
     if any(array.shape != arrays[0].shape for array in arrays[1:]):
@@ -110,7 +111,11 @@ def load_brightfield_channel(path) -> np.ndarray:
     """Read just the brightfield channel back out of a combined-channel
     tiff -- the common case: segmentation and every current display panel
     only ever need this one channel, never the target/DAPI one."""
-    return _brightfield_as_uint16(tifffile.imread(path)[BRIGHTFIELD_CHANNEL])
+    with tifffile.TiffFile(path) as tif:
+        if DIRECT_INPUT_KEY in (tif.imagej_metadata or {}):
+            return tif.pages[0].asarray()
+        image = tif.asarray()
+    return _brightfield_as_uint16(image if image.ndim == 2 else image[BRIGHTFIELD_CHANNEL])
 
 
 def _descriptors_from_metadata(metadata, n_channels: int) -> tuple[ChannelDescriptor, ...]:
@@ -205,10 +210,7 @@ def load_combined_channels(path) -> tuple[np.ndarray, np.ndarray]:
 
 def load_processed_channels(path) -> tuple[np.ndarray, ...]:
     """Read every processed plane, restoring brightfield to uint16."""
-    arr = np.asarray(tifffile.imread(path))
-    if arr.ndim != 3 or arr.shape[0] < 2:
-        raise ValueError(f"expected a CYX processed TIFF with at least 2 channels, got {arr.shape}")
-    return (_brightfield_as_uint16(arr[0]), *(arr[index] for index in range(1, arr.shape[0])))
+    return read_processed_tiff(path)[0]
 
 
 # ImageJ-metadata key for how many raw z-slices were summed into fluorescence
@@ -243,6 +245,7 @@ def write_processed_tiff(
     *,
     n_z: int | None = None,
     descriptors: tuple[ChannelDescriptor, ...] | list[ChannelDescriptor] | None = None,
+    direct_input: dict | None = None,
 ) -> None:
     """Write an arbitrary processed-channel stack with identity metadata."""
     dz, dy, dx = scale
@@ -254,6 +257,8 @@ def write_processed_tiff(
     if n_z is not None:
         metadata[Z_COUNT_KEY] = int(n_z)
     metadata[CHANNELS_KEY] = json.dumps([asdict(descriptor) for descriptor in descriptors])
+    if direct_input is not None:
+        metadata[DIRECT_INPUT_KEY] = json.dumps(direct_input)
     tifffile.imwrite(
         path,
         combined[np.newaxis, np.newaxis],
@@ -300,7 +305,16 @@ def read_processed_tiff(
         yres = page.tags["YResolution"].value
         dx = xres[1] / xres[0] if xres[0] else 1.0
         dy = yres[1] / yres[0] if yres[0] else 1.0
-    if arr.ndim != 3 or arr.shape[0] < 2:
-        raise ValueError(f"expected a CYX processed TIFF with at least 2 channels, got {arr.shape}")
-    channels = (_brightfield_as_uint16(arr[0]), *(arr[index] for index in range(1, arr.shape[0])))
+    if arr.ndim == 2:
+        arr = arr[np.newaxis]
+    if arr.ndim != 3:
+        raise ValueError(f"expected a YX or CYX stage TIFF, got {arr.shape}")
+    first = arr[0] if DIRECT_INPUT_KEY in metadata else _brightfield_as_uint16(arr[0])
+    channels = (first, *arr[1:])
     return channels, (dz, dy, dx), _descriptors_from_metadata(metadata, arr.shape[0])
+
+
+def read_direct_input(path) -> dict | None:
+    with tifffile.TiffFile(path) as tif:
+        raw = (tif.imagej_metadata or {}).get(DIRECT_INPUT_KEY)
+    return json.loads(raw) if raw is not None else None

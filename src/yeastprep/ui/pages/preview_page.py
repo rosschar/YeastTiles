@@ -87,7 +87,7 @@ class PreviewPage(QWidget):
         splitter.setStretchFactor(0, 1)
 
         self.status_label = QLabel(
-            "Select a reduced, denoised, or deconvolved file in the tree and click "
+            "Select a 2D view or processed file in the tree and click "
             "'Preview' to see its channels."
         )
         layout.addWidget(self.status_label)
@@ -116,9 +116,8 @@ class PreviewPage(QWidget):
         # still carries over on the next file selection -- see
         # settings.get_channel_colormap.
         for channel_idx, role in _ROLE_BY_CHANNEL.items():
-            self.canvas.display.set_colormap_name(
-                channel_idx, settings.get_channel_colormap(role)
-            )
+            if channel_idx < len(channels):
+                self.canvas.display.set_colormap_name(channel_idx, settings.get_channel_colormap(role))
 
         self.canvas.set_plane(composite)
         self.canvas.reset_camera()

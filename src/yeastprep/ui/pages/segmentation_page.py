@@ -14,16 +14,22 @@ from pathlib import Path
 
 from qtpy.QtCore import Signal
 from qtpy.QtWidgets import (
+    QComboBox,
+    QFormLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QMessageBox,
     QPushButton,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
 from yeastprep.core import project as project_core
-from yeastprep.core.combined_tiff import load_brightfield_channel, write_brightfield_tiff
+from yeastprep.core.stages import STAGE_RAW
+from yeastprep.core.combined_tiff import descriptor_labels, load_brightfield_channel, write_brightfield_tiff
+from yeastprep.core.direct_input import DirectInputParams, preview_direct_input
 from yeastprep.core.fs_status import list_visible
 from yeastprep.core.segmentation import SegmentationParams, load_saved_masks, seg_npy_path
 
@@ -50,6 +56,10 @@ class SegmentationPage(QWidget):
         self._source_stage = None
         self._batch_root = None
         self._cellpose_prep = BackgroundTask(self)  # brightfield copies for the GUI
+        self._direct_preview = BackgroundTask(self)
+        self._direct_source = None
+        self._direct_request = None
+        self._running_direct_request = None
         self._batch_succeeded_stems = []
 
         self._build_ui()
@@ -72,6 +82,7 @@ class SegmentationPage(QWidget):
         left_layout.setContentsMargins(0, 0, 0, 0)
 
         self.segmentation_params_panel = SegmentationParamsPanel()
+        left_layout.addWidget(self._build_direct_controls())
         left_layout.addWidget(self.segmentation_params_panel)
         left_layout.addStretch(1)
 
@@ -101,6 +112,27 @@ class SegmentationPage(QWidget):
 
         self.status_label = QLabel("")
         outer.addWidget(self.status_label)
+
+    def _build_direct_controls(self):
+        self.direct_controls = QGroupBox("Direct source view")
+        form = QFormLayout(self.direct_controls)
+        self.direct_channel = QComboBox()
+        self.direct_channel.addItem("Auto (brightfield or first channel)", None)
+        form.addRow("Segmentation channel", self.direct_channel)
+        self.direct_z_view = QComboBox()
+        self.direct_z_view.addItem("Middle slice", "middle")
+        self.direct_z_view.addItem("Choose a Z slice", "slice")
+        self.direct_z_view.addItem("Maximum-intensity projection", "maximum")
+        form.addRow("Z view", self.direct_z_view)
+        self.direct_slice = QSpinBox()
+        self.direct_slice.setRange(1, 1000000)
+        self.direct_slice.setEnabled(False)
+        form.addRow("Z slice", self.direct_slice)
+        note = QLabel("Select a source file to preview its channels. Batch segmentation uses the checked source files.")
+        note.setWordWrap(True)
+        form.addRow(note)
+        self.direct_controls.setVisible(False)
+        return self.direct_controls
 
     # ------------------------------------------------------------------
     # Wiring
@@ -133,16 +165,24 @@ class SegmentationPage(QWidget):
         self.open_cellpose_gui_btn.clicked.connect(self._open_cellpose_gui)
         self._cellpose_prep.succeeded.connect(self._launch_cellpose_gui)
         self._cellpose_prep.failed.connect(self._on_cellpose_prep_failed)
+        self._direct_preview.succeeded.connect(self._on_direct_preview)
+        self._direct_preview.failed.connect(self._on_direct_preview_failed)
+        self.direct_channel.currentIndexChanged.connect(self._queue_direct_preview)
+        self.direct_z_view.currentIndexChanged.connect(self._queue_direct_preview)
+        self.direct_slice.valueChanged.connect(self._queue_direct_preview)
 
     # ------------------------------------------------------------------
     # Source / project handling
 
     def _on_source_changed(self):
-        self._source_stage = self.tree_panel.active_2d_stage()
+        stage = self.tree_panel.active_2d_stage()
+        self.direct_controls.setVisible(stage == project_core.STAGE_DIRECT)
+        self._clear_direct_preview()
 
     def _on_project_root_changed(self, root: str):
-        self._source_stage = self.tree_panel.active_2d_stage()
+        self._on_source_changed()
         config = project_core.load_project_config(root)
+        self._set_direct_params(config.direct_input_params if config else DirectInputParams())
         if config:
             self.segmentation_params_panel.set_params(config.segmentation_params)
             self.status_label.setText("Loaded segmentation parameters from this project.")
@@ -156,6 +196,12 @@ class SegmentationPage(QWidget):
         # would otherwise land on top of this one.
         self.controller.invalidate()
         self.preview_source_label.set_path(path)
+        if mode == "direct":
+            self._direct_source = path
+            self._queue_direct_preview()
+            return
+        self._direct_source = None
+        self._direct_request = None
         try:
             image = load_brightfield_channel(path)
         except Exception as exc:
@@ -163,13 +209,15 @@ class SegmentationPage(QWidget):
             self.preview_panel.clear()
             self.status_label.setText(f"Failed to load {path}: {exc}")
             return
-        self._set_current_focal_slice(image)
-
         # Fast inspect path: a saved mask already exists (from a batch
         # run, or corrected in the real Cellpose GUI) -- show it as-is
         # rather than silently re-running cellpose and overwriting the
         # view with a fresh, possibly-different result.
         masks = load_saved_masks(seg_npy_path(path))
+        self._show_preview(path, image, masks)
+
+    def _show_preview(self, path, image, masks=None):
+        self._set_current_focal_slice(image)
         if masks is not None:
             self.preview_panel.set_data(image, masks)
             n_cells = int(masks.max())
@@ -190,6 +238,75 @@ class SegmentationPage(QWidget):
             self.status_label.setText(
                 f"{Path(path).name}: not segmented yet. Click 'Do it' to preview."
             )
+
+    def _direct_params(self):
+        return DirectInputParams(
+            self.direct_channel.currentData(), self.direct_z_view.currentData(),
+            self.direct_slice.value(),
+        )
+
+    def _set_direct_params(self, params):
+        controls = (self.direct_channel, self.direct_z_view, self.direct_slice)
+        for control in controls:
+            control.blockSignals(True)
+        self.direct_channel.clear()
+        self.direct_channel.addItem("Auto (brightfield or first channel)", None)
+        if params.channel is not None:
+            self.direct_channel.addItem(f"Channel {params.channel + 1}", params.channel)
+            self.direct_channel.setCurrentIndex(1)
+        self.direct_z_view.setCurrentIndex(max(self.direct_z_view.findData(params.z_view), 0))
+        self.direct_slice.setValue(params.slice_number)
+        for control in controls:
+            control.blockSignals(False)
+        self._queue_direct_preview()
+
+    def _clear_direct_preview(self):
+        self._direct_source = None
+        self._direct_request = None
+        self._last_focal_slice = None
+        self.controller.invalidate()
+        self.preview_panel.clear()
+        self.preview_source_label.clear_path()
+
+    def _queue_direct_preview(self, *_args):
+        params = self._direct_params()
+        self.direct_slice.setEnabled(params.z_view == "slice")
+        if self._direct_source is None:
+            return
+        self._direct_request = (self._direct_source, params)
+        self._last_focal_slice = None
+        self.controller.invalidate()
+        self.preview_panel.clear()
+        self.status_label.setText("Reading the direct source view…")
+        self._start_direct_preview()
+
+    def _start_direct_preview(self):
+        if self._direct_request is not None and not self._direct_preview.is_running():
+            path, params = self._running_direct_request = self._direct_request
+            self._direct_preview.start(lambda: preview_direct_input(path, params))
+
+    def _on_direct_preview(self, result):
+        if self._running_direct_request != self._direct_request:
+            self._start_direct_preview()
+            return
+        path, params = self._direct_request
+        image, descriptors, chosen, n_z = result
+        labels = descriptor_labels(descriptors)
+        self.direct_channel.blockSignals(True)
+        self.direct_channel.clear()
+        self.direct_channel.addItem(f"Auto ({labels[chosen]})", None)
+        for index, label in labels.items():
+            self.direct_channel.addItem(label, index)
+        self.direct_channel.setCurrentIndex(max(self.direct_channel.findData(params.channel), 0))
+        self.direct_channel.blockSignals(False)
+        self.direct_slice.setToolTip(f"Valid slices for this image: 1–{n_z}.")
+        self._show_preview(path, image)
+
+    def _on_direct_preview_failed(self, message):
+        if self._running_direct_request != self._direct_request:
+            self._start_direct_preview()
+            return
+        self.status_label.setText(f"Direct preview could not be read: {message}")
 
     def _set_current_focal_slice(self, focal_slice):
         self._last_focal_slice = focal_slice
@@ -230,6 +347,7 @@ class SegmentationPage(QWidget):
             return
         config = project_core.load_project_config(root) or project_core.ProjectConfig()
         config.segmentation_params = self.segmentation_params_panel.params()
+        config.direct_input_params = self._direct_params()
         project_core.save_project_config(root, config)
         self.status_label.setText("Saved as project defaults.")
 
@@ -239,15 +357,19 @@ class SegmentationPage(QWidget):
         self.segmentation_params_panel.set_params(
             config.segmentation_params if config else settings.get_default_segmentation_params()
         )
+        self._set_direct_params(config.direct_input_params if config else DirectInputParams())
 
     # ------------------------------------------------------------------
     # Batch segmentation
 
+    def _checked_segmentation_inputs(self):
+        stage = self.tree_panel.active_2d_stage()
+        if stage == project_core.STAGE_DIRECT and self.tree_panel.all_paths_for_stage(STAGE_RAW):
+            return STAGE_RAW, self.tree_panel.checked_paths_for_stage(STAGE_RAW)
+        return stage, self.tree_panel.checked_paths_for_stage(stage) if stage else []
+
     def _update_batch_button_state(self, *_args):
-        source_stage = self.tree_panel.active_2d_stage()
-        checked = (
-            self.tree_panel.checked_paths_for_stage(source_stage) if source_stage else []
-        )
+        source_stage, checked = self._checked_segmentation_inputs()
         running = self.batch_runner.is_running()
         self.segment_btn.setEnabled(bool(checked) and not running)
         if running:
@@ -265,15 +387,27 @@ class SegmentationPage(QWidget):
     def _start_batch(self):
         if self.batch_runner.is_running():
             return
-        source_stage = self.tree_panel.active_2d_stage()
-        paths = [Path(p) for p in self.tree_panel.checked_paths_for_stage(source_stage)]
+        source_stage, checked = self._checked_segmentation_inputs()
+        paths = [Path(p) for p in checked]
         if not source_stage or not paths:
             return
         self._source_stage = source_stage
         self._batch_root = self.tree_panel.project_root()
         self._batch_succeeded_stems = []
+        direct_folder = (
+            self.tree_panel.project_paths().stage_dir(project_core.STAGE_DIRECT)
+            if source_stage == STAGE_RAW else None
+        )
+        direct_params = self._direct_params()
+        if direct_folder is not None:
+            config = project_core.load_project_config(self._batch_root) or project_core.ProjectConfig()
+            config.direct_input_params = direct_params
+            project_core.save_project_config(self._batch_root, config)
         self.batch_runner.start(
-            SegmentationBatchWorker(paths, self.segmentation_params_panel.params())
+            SegmentationBatchWorker(
+                paths, self.segmentation_params_panel.params(),
+                direct_folder=direct_folder, direct_params=direct_params,
+            )
         )
         self._update_batch_button_state()
 
@@ -317,6 +451,9 @@ class SegmentationPage(QWidget):
         # them). A whole folder's worth takes a while the first time, so
         # it's done off the GUI thread.
         combined_images = sorted(list_visible(folder, "*.tiff"))
+        if not combined_images:
+            QMessageBox.information(self, "yeastprep", "Run segmentation to create views for Cellpose first.")
+            return
         self.open_cellpose_gui_btn.setEnabled(False)
         self.status_label.setText(
             f"Preparing {len(combined_images)} brightfield image(s) for Cellpose..."
@@ -355,6 +492,7 @@ class SegmentationPage(QWidget):
     # ------------------------------------------------------------------
 
     def shutdown(self):
+        self._direct_preview.shutdown()
         settings.set_default_segmentation_params(self.segmentation_params_panel.params())
         self.controller.shutdown()
         self._cellpose_prep.shutdown()

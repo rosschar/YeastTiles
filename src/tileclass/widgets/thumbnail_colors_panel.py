@@ -217,18 +217,16 @@ class ThumbnailColorsPanel(QWidget):
 
     def refresh_ui(self):
         """Rebuild rows if the channel count changed, else sync values."""
-        if len(self.rows) != len(self.states):
+        labels = getattr(self.viewer, "channel_labels", {})
+        channels = [c for c in (labels or range(len(self.states))) if c < len(self.states)]
+        if [row.channel_idx for row in self.rows] != channels:
             while self.rows_layout.count():
                 item = self.rows_layout.takeAt(0)
                 widget = item.widget()
                 if widget is not None:
                     widget.deleteLater()
             self.rows = []
-            labels = getattr(self.viewer, "channel_labels", {})
-            channels = dict.fromkeys([*labels, *range(len(self.states))])
             for c in channels:
-                if c >= len(self.states):
-                    continue
                 row = _ColorRow(
                     c, self.states[c], self._displayed_clim(c),
                     name=labels.get(c),

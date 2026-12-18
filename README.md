@@ -242,6 +242,32 @@ different-sized image. Rerun any downstream processing, segmentation,
 and tile export on the cropped outputs so the masks and tiles use the new
 coordinates.
 
+### Segment microscope-processed images directly
+
+1. Open the folder containing the source images. Set **Raw file type**
+   to match them, including `*.tif` or `*.tiff` for TIFF exports.
+2. Under **Segmentation / Tile Generation source**, choose
+   **Direct from source images (skip preprocessing)**.
+3. Select a source image and click **Preview direct segmentation**. In
+   **Direct source view**, choose the segmentation channel and the Z view.
+   Use **Middle slice**, select a specific Z slice, or choose
+   **Maximum-intensity projection**. A single-plane image uses its one
+   plane. Check the source fields and click **Segment & Save Selected**.
+4. In **Tile Generation**, select the fields under **00 · Direct views**
+   and export tiles as usual.
+
+This route bypasses Data Reduction's field flattening and border crop,
+Denoise, and Deconvolve. YeastPrep stores the selected 2D view of all
+channels and its masks under `00_direct/`. It uses the first time frame
+of each input file. The view keeps the source XY coordinates. It supports
+single-channel imports as well as multichannel inputs. For classification
+or VICReg, use a checkpoint trained on the numbered acquisition channels
+in those tiles.
+
+To compare a different slice or projection for the same field, use a
+separate project copy. YeastPrep protects existing views and tiles from
+being replaced with a different source view.
+
 ## Using tileclass (tile viewer / annotation)
 
 ```bash

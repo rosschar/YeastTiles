@@ -15,7 +15,7 @@ is coupled to its own buffer/viewer types): pyvistra/widgets/z_projection_dialog
 QObject-worker-on-QThread + progress/finished/error/cancelled signal pattern.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from qtpy.QtCore import QObject, QThread, QTimer, Signal
@@ -36,6 +36,7 @@ from yeastprep.core.denoise import (
     denoise_and_save,
     run_denoise,
 )
+from yeastprep.core.direct_input import DirectInputParams, prepare_direct_input
 from yeastprep.core.focus import (
     compute_tile_variance_stack,
     fit_focal_indices_to_poly2d,
@@ -426,19 +427,29 @@ class SegmentationController(DebouncedController):
 
 
 class SegmentationBatchWorker(BatchWorker):
-    """Segments every focal-slice tiff already saved by stage 1, writing
-    cellpose's native `_seg.npy` next to each one."""
+    """Segment prepared stage images or create a direct view from each source."""
 
-    def __init__(self, paths: list[Path], params: SegmentationParams):
+    def __init__(
+        self, paths: list[Path], params: SegmentationParams, *,
+        direct_folder: Path | None = None, direct_params: DirectInputParams = DirectInputParams(),
+    ):
         super().__init__(paths)
         self._params = params
         self._model = None
+        self._direct_folder = direct_folder
+        self._direct_params = direct_params
 
     def _setup(self):
         self._model = get_model(self._params.model_path)
 
     def _process(self, path) -> SegmentProcessResult:
-        return segment_and_save(path, self._model, self._params)
+        if self._direct_folder is None:
+            return segment_and_save(path, self._model, self._params)
+        try:
+            view = prepare_direct_input(path, self._direct_folder, self._direct_params)
+        except Exception as exc:
+            return SegmentProcessResult(path=path, success=False, error=str(exc))
+        return replace(segment_and_save(view, self._model, self._params), path=path)
 
 
 @dataclass
