@@ -8,17 +8,18 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("pyvistra")
 
 from qtpy.QtCore import QEventLoop, QTimer  # noqa: E402
-from qtpy.QtWidgets import QApplication, QWidget  # noqa: E402
+from qtpy.QtWidgets import QApplication, QScrollArea, QSplitter, QWidget  # noqa: E402
 import numpy as np  # noqa: E402
 
 from yeastprep.core.channels import ChannelSelection  # noqa: E402
 from yeastprep.core.combined_tiff import ChannelDescriptor  # noqa: E402
 from yeastprep.core.deconvolve import DeconvolveParams, sibling_psfs  # noqa: E402
 from yeastprep.core.volume_processing import _psf_for_volume  # noqa: E402
-from yeastprep.ui.pages import deconvolve_page  # noqa: E402
+from yeastprep.ui.pages import deconvolve_page, denoise_page  # noqa: E402
 from yeastprep.ui.project_tree_panel import ProjectTreePanel  # noqa: E402
 from yeastprep.core.psf_metadata import PSFChannel, PSFImageMetadata  # noqa: E402
 from yeastprep.ui import psf_calculator_panel  # noqa: E402
+from yeastprep.ui import settings  # noqa: E402
 from yeastprep.ui.volume_params_panel import VolumeParamsPanel  # noqa: E402
 
 
@@ -195,3 +196,52 @@ def test_selecting_one_psf_assigns_and_checks_matching_siblings(panel, tmp_path,
         page.controller.shutdown()
         page.batch_runner.shutdown()
         tree.shutdown()
+
+
+@pytest.mark.parametrize("view", ["denoise", "deconvolve", "psf"])
+def test_processing_settings_and_status_are_reachable_in_a_short_window(view, panel, monkeypatch):
+    app = QApplication.instance()
+    tree = ProjectTreePanel()
+    monkeypatch.setattr(settings, "set_default_deconvolve_params", lambda _: None)
+    monkeypatch.setattr(settings, "set_default_denoise_params", lambda _: None)
+    monkeypatch.setattr(deconvolve_page, "DeconvolvePreviewPanel", QWidget)
+    monkeypatch.setattr(denoise_page, "DenoisePreviewPanel", QWidget)
+    if view == "psf":
+        page = panel
+        page.output_mode.setCurrentIndex(1)
+        bottom_action = page.save_all_btn
+    else:
+        page_type = denoise_page.DenoisePage if view == "denoise" else deconvolve_page.DeconvolvePage
+        page = page_type(tree)
+        page.params_panel.set_available_channels({i: f"Channel {i + 1}: 529 nm" for i in range(30)})
+        bottom_action = page.params_panel.reset_defaults_btn
+    try:
+        page.resize(850, 425)
+        page.show()
+        status = page.status_label
+        path = "/" + "long_microscope_filename_" * 30 + ".tiff"
+        status.setText(f"Could not open {path}\nCheck the settings and try again.\n" * 3)
+        app.processEvents()
+        scroll = next(area for area in page.findChildren(QScrollArea) if area.isVisible())
+        assert scroll.verticalScrollBar().maximum() > 0
+        if view != "psf":
+            last_channel = page.params_panel.channel_checks[29]
+            scroll.ensureWidgetVisible(last_channel)
+            assert last_channel.height() >= last_channel.minimumSizeHint().height()
+            assert last_channel.visibleRegion().boundingRect() == last_channel.rect()
+        scroll.ensureWidgetVisible(bottom_action)
+        assert bottom_action.visibleRegion().boundingRect() == bottom_action.rect()
+
+        assert status.horizontalScrollBar().maximum() == 0
+        assert status.verticalScrollBar().maximum() > 0
+        old_height = status.height()
+        splitter = next(splitter for splitter in page.findChildren(QSplitter) if splitter.isVisible())
+        splitter.setSizes([120, 280])
+        app.processEvents()
+        assert status.height() > old_height
+        assert path in status.text()
+    finally:
+        page.close()
+        page.shutdown()
+        tree.shutdown()
+        app.processEvents()

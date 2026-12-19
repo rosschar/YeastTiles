@@ -1,9 +1,9 @@
 """Single project-tree panel: the one folder picker + batch file-selector
 for the whole app.
 
-Lives once in `main_window.py`'s sidebar -- not duplicated per page -- so the project's folder structure is always visible
-(per the project's design goal) and a file's checked state survives
-switching pages. Each page reads/writes through this panel's stage-scoped
+Lives once in `main_window.py`'s sidebar. It shows the folders for the
+selected workflow and preserves file checkboxes across pages and workflows.
+Each page reads/writes through this panel's stage-scoped
 API (`checked_paths_for_stage`, `mark_result`, ...) instead of owning its
 own folder state.
 
@@ -80,9 +80,9 @@ _STAGE_ORDER = (RAW_STAGE, project_core.STAGE_DIRECT, project_core.STAGE_VOLUME)
     if spec.key not in {RAW_STAGE, stages_core.STAGE_SEGMENTATION}
 )
 _STAGE_LABELS = {
-    RAW_STAGE: "Raw input",
-    project_core.STAGE_DIRECT: "00 · Direct views",
-    project_core.STAGE_VOLUME: "00 · 3D segmentation views",
+    RAW_STAGE: "Source images",
+    project_core.STAGE_DIRECT: "Direct segmentation views",
+    project_core.STAGE_VOLUME: "3D segmentation views",
     project_core.STAGE_REDUCED: "01 · Reduced (2D)",
     project_core.STAGE_DENOISED: "02 · Denoised",
     project_core.STAGE_DECONVOLVED: "03 · Deconvolved",
@@ -93,6 +93,7 @@ _2D_STAGES = (
     project_core.STAGE_DENOISED,
     project_core.STAGE_DECONVOLVED,
 )
+_BYPASS_STAGES = (project_core.STAGE_DIRECT, project_core.STAGE_VOLUME)
 
 # A leaf's (icon_state, seg_icon_state) from the scan, kept for the
 # right-click "check only ..." selections.
@@ -129,6 +130,7 @@ class ProjectTreePanel(QWidget):
     # one of that panel's action buttons is clicked, never from this signal
     # directly -- see main_window.py's _on_tree_selection.
     file_selected = Signal(str, str)
+    file_selection_cleared = Signal()
     checked_changed = Signal(str)  # stage -- fires when a leaf's checkbox is toggled
     segmentation_source_changed = Signal()
     refreshed = Signal()  # emitted at the end of refresh() -- e.g. for PipelineBreadcrumb
@@ -182,6 +184,7 @@ class ProjectTreePanel(QWidget):
         layout.addWidget(refresh_btn)
 
         self._rebuild_stage_items()
+        self._update_stage_visibility()
 
     # ------------------------------------------------------------------
     # Project root -- the folder holding the raw 3D stacks directly; no
@@ -245,7 +248,10 @@ class ProjectTreePanel(QWidget):
         if not Path(root).is_dir():
             self._report_missing_project(root)
             return False
-        self._root = root
+        if root != self._root:
+            self._root = root
+            self._last_snapshot = None
+            self._rebuild_stage_items()
         self.project_edit.setText(root)
         self.project_edit.setToolTip(root)
         settings.add_recent_project_root(root)
@@ -260,8 +266,10 @@ class ProjectTreePanel(QWidget):
         else:
             # First time this folder's been opened as a project -- persist
             # today's raw-pattern choice so it round-trips next time.
+            self._set_segmentation_source_silent(None)
             self._persist_project_field(raw_pattern=self.raw_pattern())
 
+        self._update_stage_visibility()
         self.refresh()
         self.project_root_changed.emit(root)
         return True
@@ -322,6 +330,10 @@ class ProjectTreePanel(QWidget):
 
     def _on_source_combo_changed(self, _index):
         self._persist_project_field(segmentation_source_stage=self.segmentation_source_override())
+        self._update_stage_visibility()
+        current = self.tree.currentItem()
+        if current is not None:
+            self._on_current_changed(current, None)
         self.refresh()
         self.segmentation_source_changed.emit()
 
@@ -362,6 +374,21 @@ class ProjectTreePanel(QWidget):
             item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
             self.tree.addTopLevelItem(item)
             self._stage_items[stage] = item
+
+    def _update_stage_visibility(self):
+        source = self.segmentation_source_override()
+        bypass = source in _BYPASS_STAGES
+        current = self.tree.currentItem()
+        for stage, item in self._stage_items.items():
+            if stage in _BYPASS_STAGES:
+                visible = stage == source and item.childCount() > 0
+            elif stage == project_core.STAGE_TILES:
+                visible = not bypass or item.childCount() > 0
+            else:
+                visible = stage == RAW_STAGE or not bypass
+            item.setHidden(not visible)
+        if current is not None and (current.parent() or current).isHidden():
+            self.tree.setCurrentItem(None)
 
     def refresh(self):
         """Kicks off a background rescan (`core.project_scan.scan_project`,
@@ -415,9 +442,18 @@ class ProjectTreePanel(QWidget):
         saved_scroll = scrollbar.value()
         saved_current = self._current_item_key()
 
+        source = self.segmentation_source_override()
+        raw_views = (
+            {Path(leaf.path).stem for leaf in snapshot.stages[source].leaves}
+            if snapshot is not None and source in _BYPASS_STAGES else None
+        )
         for stage in _STAGE_ORDER:
-            self._apply_stage(stage, snapshot.stages[stage] if snapshot else None)
+            self._apply_stage(
+                stage, snapshot.stages[stage] if snapshot else None,
+                raw_views=raw_views if stage == RAW_STAGE else None,
+            )
 
+        self._update_stage_visibility()
         self._restore_current_item(saved_current)
         scrollbar.setValue(saved_scroll)
         self.refreshed.emit()
@@ -432,6 +468,8 @@ class ProjectTreePanel(QWidget):
         if key is None:
             return
         for stage_item in self._stage_items.values():
+            if stage_item.isHidden():
+                continue
             if stage_item.data(0, Qt.UserRole) == key:
                 self.tree.setCurrentItem(stage_item)
                 return
@@ -440,8 +478,9 @@ class ProjectTreePanel(QWidget):
                 if leaf.data(0, Qt.UserRole) == key:
                     self.tree.setCurrentItem(leaf)
                     return
+        self.tree.setCurrentItem(None)
 
-    def _apply_stage(self, stage: str, result):
+    def _apply_stage(self, stage: str, result, *, raw_views=None):
         top_item = self._stage_items.get(stage)
         if top_item is None:
             return
@@ -484,7 +523,10 @@ class ProjectTreePanel(QWidget):
                 leaf = QTreeWidgetItem(top_item)
                 leaf.setText(0, leaf_info.display_name)
                 leaf.setData(0, Qt.UserRole, (leaf_info.kind, leaf_info.stage, leaf_info.path))
-                leaf.setData(0, _STATE_ROLE, (leaf_info.icon_state, leaf_info.seg_icon_state))
+                icon_state = leaf_info.icon_state
+                if raw_views is not None:
+                    icon_state = "done" if Path(leaf_info.path).stem in raw_views else "unprocessed"
+                leaf.setData(0, _STATE_ROLE, (icon_state, leaf_info.seg_icon_state))
                 if leaf_info.kind == "file":
                     leaf.setFlags(leaf.flags() | Qt.ItemIsUserCheckable)
                     # Checked by default: batch actions only ever touch
@@ -496,7 +538,7 @@ class ProjectTreePanel(QWidget):
                     # this rebuild, keep it that way.
                     checked = leaf_info.path not in previously_unchecked
                     leaf.setCheckState(0, Qt.Checked if checked else Qt.Unchecked)
-                leaf.setIcon(0, status_icon(leaf_info.icon_state))
+                leaf.setIcon(0, status_icon(icon_state))
                 if leaf_info.tooltip:
                     leaf.setToolTip(0, leaf_info.tooltip)
                 if leaf_info.seg_icon_state is not None:
@@ -530,14 +572,17 @@ class ProjectTreePanel(QWidget):
 
     def _on_current_changed(self, current, _previous):
         if current is None:
+            self.file_selection_cleared.emit()
             return
         kind, stage, path = current.data(0, Qt.UserRole) or (None, None, None)
         if kind in ("file", "tile_fov"):
             self.file_selected.emit(stage, path)
+        else:
+            self.file_selection_cleared.emit()
 
     def all_paths_for_stage(self, stage: str) -> list[str]:
         top_item = self._stage_items.get(stage)
-        if top_item is None:
+        if top_item is None or top_item.isHidden():
             return []
         return [
             top_item.child(i).data(0, Qt.UserRole)[2]
@@ -550,7 +595,7 @@ class ProjectTreePanel(QWidget):
         default rather than an invisible fallback -- unchecking a file
         really does exclude it, including unchecking all of them."""
         top_item = self._stage_items.get(stage)
-        if top_item is None:
+        if top_item is None or top_item.isHidden():
             return []
         return [
             top_item.child(i).data(0, Qt.UserRole)[2]

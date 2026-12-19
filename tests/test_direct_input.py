@@ -160,3 +160,86 @@ def test_direct_segmentation_page_routes_and_honors_raw_checkboxes(tmp_path, mon
         page.close()
         tree.close()
         app.processEvents()
+
+
+def test_project_tree_switches_workflows_without_losing_checked_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from qtpy.QtCore import Qt
+    from qtpy.QtWidgets import QApplication
+    from yeastprep.core.project import STAGE_DECONVOLVED, STAGE_DENOISED, STAGE_REDUCED, STAGE_TILES
+    from yeastprep.core.project_scan import LeafInfo, StageScanResult, scan_project
+    from yeastprep.ui import settings
+    from yeastprep.ui.project_tree_panel import ProjectTreePanel
+    from yeastprep.ui.selection_actions import actions_for_selection
+
+    app = QApplication.instance() or QApplication([])
+    stages_2d = (STAGE_REDUCED, STAGE_DENOISED, STAGE_DECONVOLVED)
+    stages = (STAGE_RAW, STAGE_DIRECT, STAGE_VOLUME, *stages_2d, STAGE_TILES)
+    raw = tmp_path / "field.tiff"
+    raw.touch()
+    for stage in (STAGE_DIRECT, *stages_2d):
+        (tmp_path / stage).mkdir()
+        (tmp_path / stage / raw.name).touch()
+
+    tree = ProjectTreePanel()
+    try:
+        monkeypatch.setattr(settings, "add_recent_project_root", lambda _: None)
+        monkeypatch.setattr(tree, "refresh", lambda: None)
+        tree.raw_pattern_combo.setCurrentText("*.tiff")
+        tree.set_project_root(str(tmp_path))
+        snapshot = scan_project(str(tmp_path), "*.tiff", None, stages)
+        snapshot.stages[STAGE_TILES] = StageScanResult(
+            STAGE_TILES, exists=True, count=1,
+            leaves=[LeafInfo("tile_fov", STAGE_TILES, "field", "field", "done")],
+        )
+        tree._apply_scan(snapshot)
+        items = tree._stage_items
+
+        def visible_stages():
+            return {stage for stage, item in items.items() if not item.isHidden()}
+
+        def choose(stage):
+            tree.source_combo.setCurrentIndex(tree.source_combo.findData(stage))
+
+        actions = []
+        tree.file_selected.connect(lambda stage, path: actions.extend(actions_for_selection(stage, path, tree)))
+        cleared = []
+        tree.file_selection_cleared.connect(lambda: cleared.append(True))
+
+        assert visible_stages() == {STAGE_RAW, STAGE_TILES, *stages_2d}
+        reduced = items[STAGE_REDUCED].child(0)
+        reduced.setCheckState(0, Qt.Unchecked)
+        tree.tree.setCurrentItem(reduced)
+        choose(STAGE_DIRECT)
+        assert visible_stages() == {STAGE_RAW, STAGE_DIRECT, STAGE_TILES}
+        assert tree.all_paths_for_stage(STAGE_REDUCED) == []
+        assert cleared and tree.tree.currentItem() is None
+
+        raw_item = items[STAGE_RAW].child(0)
+        raw_item.setCheckState(0, Qt.Unchecked)
+        tree.tree.setCurrentItem(raw_item)
+        assert actions[-1].label == "Preview direct segmentation"
+        choose(STAGE_VOLUME)
+        assert actions[-1].label == "Set up 3D segmentation"
+        assert visible_stages() == {STAGE_RAW, STAGE_TILES}
+        assert tree.checked_paths_for_stage(STAGE_RAW) == []
+
+        volume = tmp_path / STAGE_VOLUME
+        volume.mkdir()
+        (volume / raw.name).touch()
+        volume_snapshot = scan_project(str(tmp_path), "*.tiff", STAGE_VOLUME, stages)
+        volume_snapshot.stages[STAGE_TILES] = snapshot.stages[STAGE_TILES]
+        tree._apply_scan(volume_snapshot)
+        assert visible_stages() == {STAGE_RAW, STAGE_VOLUME, STAGE_TILES}
+        assert tree.checked_paths_for_stage(STAGE_RAW) == []
+        assert tree.checked_paths_for_stage(STAGE_VOLUME) == [str(volume / raw.name)]
+
+        choose(STAGE_REDUCED)
+        assert visible_stages() == {STAGE_RAW, STAGE_TILES, *stages_2d}
+        assert tree.all_paths_for_stage(STAGE_REDUCED) == [str(tmp_path / STAGE_REDUCED / raw.name)]
+        assert tree.checked_paths_for_stage(STAGE_REDUCED) == []
+        assert actions[-1].label == "Reduce this file"
+    finally:
+        tree.shutdown()
+        tree.close()
+        app.processEvents()

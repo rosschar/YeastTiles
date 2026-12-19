@@ -41,6 +41,7 @@ from yeastprep.core.deconvolve import (
 from .. import settings
 from ..common.batch_runner import BatchRunner
 from ..common.preview_source_label import PreviewSourceLabel
+from ..common.processing_layout import ProcessingStatus, resizable_preview, scrollable_settings
 from ..deconvolve_params_panel import DeconvolveParamsPanel
 from ..diagnostics.deconvolve_preview_panel import DeconvolvePreviewPanel
 from ..project_tree_panel import ProjectTreePanel
@@ -104,12 +105,6 @@ class DeconvolvePage(QWidget):
         self.psf_calculator_panel = PSFCalculatorPanel()
         self.tabs.addTab(self.psf_calculator_panel, "PSF Calculator")
 
-        self.status_label = QLabel(
-            "Assign a wavelength-appropriate PSF to each fluorescence channel. "
-            "Brightfield is saved through unchanged because this fluorescence PSF model does not apply to it."
-        )
-        outer.addWidget(self.status_label)
-
     def _build_main_tab(self) -> QWidget:
         tab = QWidget()
         row = QHBoxLayout(tab)
@@ -121,24 +116,21 @@ class DeconvolvePage(QWidget):
         self.params_panel = DeconvolveParamsPanel()
         left_layout.addWidget(self.params_panel)
         left_layout.addStretch(1)
-        left.setMinimumWidth(340)
-        left.setMaximumWidth(440)
-        row.addWidget(left)
+        row.addWidget(scrollable_settings(left))
 
-        right = QWidget()
-        right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(0, 0, 0, 0)
         self.preview_panel = DeconvolvePreviewPanel()
-        right_layout.addWidget(self.preview_panel, 1)
 
-        action_row = QHBoxLayout()
+        details = QWidget()
+        details_layout = QVBoxLayout(details)
+        details_layout.setContentsMargins(0, 0, 0, 0)
         self.deconvolve_btn = QPushButton("Deconvolve && Save Selected")
-        action_row.addWidget(self.deconvolve_btn)
+        details_layout.addWidget(self.deconvolve_btn)
         self.batch_runner = BatchRunner("Batch deconvolve")
-        action_row.addWidget(self.batch_runner, 1)
-        right_layout.addLayout(action_row)
+        details_layout.addWidget(self.batch_runner)
 
-        row.addWidget(right, 1)
+        self.status_label = ProcessingStatus("Assign a wavelength-matched PSF to each fluorescence channel.")
+        details_layout.addWidget(self.status_label, 1)
+        row.addWidget(resizable_preview(self.preview_panel, details), 1)
 
         return tab
 
@@ -149,7 +141,7 @@ class DeconvolvePage(QWidget):
         row = QHBoxLayout()
         row.addWidget(QLabel("Source stage:"))
         self.source_combo = QComboBox()
-        self.source_combo.addItem("Auto (Denoised if available, else Reduced)", None)
+        self.source_combo.addItem("Auto (Denoised, then Reduced)", None)
         for stage in _SOURCE_STAGES:
             self.source_combo.addItem(_SOURCE_STAGE_LABELS[stage], stage)
         row.addWidget(self.source_combo, 1)
@@ -164,6 +156,7 @@ class DeconvolvePage(QWidget):
         # the third and most specific answer to "what's the input", right
         # above the button it feeds.
         self.preview_source_label = PreviewSourceLabel()
+        self.preview_source_label.setWordWrap(True)
         v.addWidget(self.preview_source_label)
 
         return group
@@ -176,6 +169,8 @@ class DeconvolvePage(QWidget):
         self.tree_panel.project_root_changed.connect(self._update_batch_button_state)
         self.tree_panel.refreshed.connect(self._refresh_source_status)
         self.tree_panel.checked_changed.connect(self._update_batch_button_state)
+        self.tree_panel.segmentation_source_changed.connect(self._refresh_source_status)
+        self.tree_panel.segmentation_source_changed.connect(self._update_batch_button_state)
         self.tree_panel.refreshed.connect(self._update_batch_button_state)
         self.source_combo.currentIndexChanged.connect(self._on_source_combo_changed)
 
@@ -629,6 +624,7 @@ class DeconvolvePage(QWidget):
 
     def _on_batch_progress(self, progress: PageProgress):
         if progress.active and progress.message:
+            self.batch_runner.progress_bar.setFormat("%v/%m")
             self.status_label.setText(
                 f"Deconvolving {progress.message} ({progress.done}/{progress.total})"
             )

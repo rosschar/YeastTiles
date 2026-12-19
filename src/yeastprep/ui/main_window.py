@@ -163,6 +163,7 @@ class YeastPrepWindow(QMainWindow):
     def _wire_up(self):
         self.breadcrumb.page_requested.connect(self._show_page)
         self.tree_panel.file_selected.connect(self._on_tree_selection)
+        self.tree_panel.file_selection_cleared.connect(self.selection_panel.clear_selection)
         # The old project's file and its actions mean nothing in the new one.
         self.tree_panel.project_root_changed.connect(
             lambda _root: self.selection_panel.clear_selection()

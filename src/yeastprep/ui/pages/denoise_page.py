@@ -14,7 +14,6 @@ from qtpy.QtCore import Signal
 from qtpy.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
-    QLabel,
     QMessageBox,
     QPushButton,
     QVBoxLayout,
@@ -32,6 +31,7 @@ from yeastprep.core.denoise import DenoiseParams
 from .. import settings
 from ..common.batch_runner import BatchRunner
 from ..common.preview_source_label import PreviewSourceLabel
+from ..common.processing_layout import ProcessingStatus, resizable_preview, scrollable_settings
 from ..denoise_params_panel import DenoiseParamsPanel
 from ..diagnostics.denoise_preview_panel import DenoisePreviewPanel
 from ..project_tree_panel import ProjectTreePanel
@@ -76,31 +76,29 @@ class DenoisePage(QWidget):
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
         self.preview_source_label = PreviewSourceLabel()
+        self.preview_source_label.setWordWrap(True)
         left_layout.addWidget(self.preview_source_label)
         self.params_panel = DenoiseParamsPanel()
         left_layout.addWidget(self.params_panel)
         left_layout.addStretch(1)
-        left.setMinimumWidth(320)
-        left.setMaximumWidth(420)
-        row.addWidget(left)
+        row.addWidget(scrollable_settings(left))
 
-        right = QWidget()
-        right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(0, 0, 0, 0)
         self.preview_panel = DenoisePreviewPanel()
-        right_layout.addWidget(self.preview_panel, 1)
 
+        details = QWidget()
+        details_layout = QVBoxLayout(details)
+        details_layout.setContentsMargins(0, 0, 0, 0)
         batch_group = QGroupBox("Batch: Denoise && Save")
-        action_row = QHBoxLayout(batch_group)
+        actions = QVBoxLayout(batch_group)
         self.denoise_btn = QPushButton("Denoise && Save Selected")
-        action_row.addWidget(self.denoise_btn)
+        actions.addWidget(self.denoise_btn)
         self.batch_runner = BatchRunner("Batch denoise")
-        action_row.addWidget(self.batch_runner, 1)
-        right_layout.addWidget(batch_group)
-        row.addWidget(right, 1)
+        actions.addWidget(self.batch_runner)
+        details_layout.addWidget(batch_group)
 
-        self.status_label = QLabel("")
-        outer.addWidget(self.status_label)
+        self.status_label = ProcessingStatus()
+        details_layout.addWidget(self.status_label, 1)
+        row.addWidget(resizable_preview(self.preview_panel, details), 1)
 
     # ------------------------------------------------------------------
     # Wiring
@@ -109,6 +107,7 @@ class DenoisePage(QWidget):
         self.tree_panel.project_root_changed.connect(self._on_project_root_changed)
         self.tree_panel.project_root_changed.connect(self._update_batch_button_state)
         self.tree_panel.checked_changed.connect(self._update_batch_button_state)
+        self.tree_panel.segmentation_source_changed.connect(self._update_batch_button_state)
         self.tree_panel.refreshed.connect(self._update_batch_button_state)
         self.tree_panel.refreshed.connect(self._refresh_available_channels)
 
@@ -327,6 +326,7 @@ class DenoisePage(QWidget):
 
     def _on_batch_progress(self, progress: PageProgress):
         if progress.active and progress.message:
+            self.batch_runner.progress_bar.setFormat("%v/%m")
             self.status_label.setText(
                 f"Denoising: {progress.message} ({progress.done}/{progress.total})"
             )

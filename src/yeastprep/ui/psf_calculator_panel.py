@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
-from qtpy.QtCore import Qt, Signal
+from qtpy.QtCore import Signal
 from qtpy.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -31,6 +31,7 @@ from yeastprep.core.psf_calc import (
 from yeastprep.core.psf_metadata import read_psf_image_metadata
 
 from .common.background_task import BackgroundTask
+from .common.processing_layout import ProcessingStatus, resizable_preview, scrollable_settings
 
 
 class PSFCalculatorPanel(QWidget):
@@ -71,13 +72,11 @@ class PSFCalculatorPanel(QWidget):
         left_layout.addWidget(self._build_grid_group())
         left_layout.addLayout(self._build_actions_row())
         left_layout.addStretch(1)
-        left.setMinimumWidth(300)
-        left.setMaximumWidth(380)
-        outer.addWidget(left)
+        outer.addWidget(scrollable_settings(left))
 
-        right = QWidget()
-        right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(0, 0, 0, 0)
+        preview = QWidget()
+        preview_layout = QVBoxLayout(preview)
+        preview_layout.setContentsMargins(0, 0, 0, 0)
 
         self.figure = Figure(figsize=(3, 3), tight_layout=True)
         self.canvas = FigureCanvasQTAgg(self.figure)
@@ -85,15 +84,11 @@ class PSFCalculatorPanel(QWidget):
         self.ax.set_title("PSF preview (sum-projected)")
         self.ax.axis("off")
         self.toolbar = NavigationToolbar2QT(self.canvas, self)
-        right_layout.addWidget(self.toolbar)
-        right_layout.addWidget(self.canvas, 1)
+        preview_layout.addWidget(self.toolbar)
+        preview_layout.addWidget(self.canvas, 1)
 
-        self.status_label = QLabel("")
-        self.status_label.setTextFormat(Qt.PlainText)
-        self.status_label.setWordWrap(True)
-        right_layout.addWidget(self.status_label)
-
-        outer.addWidget(right, 1)
+        self.status_label = ProcessingStatus()
+        outer.addWidget(resizable_preview(preview, self.status_label), 1)
 
         for widget in (self.wavelength, self.na, self.ni, self.ns, self.dxy,
                        self.nxy, self.dz, self.axial_range, self.axial_oversample):
@@ -224,7 +219,8 @@ class PSFCalculatorPanel(QWidget):
         self.axial_oversample.setValue(defaults.axial_oversample)
         form.addRow("Axial oversample (x Nyquist)", self.axial_oversample)
 
-        self.pixel_integrated = QCheckBox("Pixel-integrated (exact camera-pixel intensity)")
+        self.pixel_integrated = QCheckBox("Pixel-integrated intensity")
+        self.pixel_integrated.setToolTip("Integrate intensity over each camera pixel.")
         self.pixel_integrated.setChecked(defaults.pixel_integrated)
         form.addRow(self.pixel_integrated)
 
